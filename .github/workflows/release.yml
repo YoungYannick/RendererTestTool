@@ -1,0 +1,85 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - '*'
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: windows-latest
+    env:
+      TAG: ${{ github.ref_name }}
+    steps:
+      - name: 校验版本号格式（四位：年.月.日.序号）
+        shell: bash
+        run: |
+          if [[ ! "${TAG}" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "版本号必须为四位格式，例如 2026.12.08.1，当前为：${TAG}"
+            exit 1
+          fi
+
+      - name: 检出代码
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: 安装 Rust 工具链
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: 安装 UPX
+        shell: pwsh
+        run: |
+          choco install upx -y --no-progress
+          upx --version
+
+      - name: 构建动态/静态 CRT 及 UPX 版本
+        shell: pwsh
+        env:
+          APP_VERSION: ${{ github.ref_name }}
+        run: powershell -ExecutionPolicy Bypass -File .\build.ps1
+
+      - name: 校验四个产物
+        shell: pwsh
+        run: |
+          $suffixes = @('-dynamic.exe', '-dynamic-upx.exe', '-static.exe', '-static-upx.exe')
+          foreach ($suffix in $suffixes) {
+            if (-not (Get-ChildItem -Path 'dist' -Filter "*$suffix" -File)) {
+              throw "缺少产物：*$suffix"
+            }
+          }
+
+      - name: 更新变更日志
+        shell: bash
+        run: |
+          CURRENT_COMMIT=$(git rev-parse "${TAG}^{commit}")
+          PREVIOUS_TAG=$(git describe --tags --abbrev=0 "${CURRENT_COMMIT}^" 2>/dev/null || true)
+          if [ -n "$PREVIOUS_TAG" ]; then
+            echo "Previous tag: $PREVIOUS_TAG"
+            CHANGELOG=$(git log --no-merges --pretty=format:'* %s (%h)' "${PREVIOUS_TAG}..${TAG}")
+          else
+            echo "No previous tag found; using full history"
+            CHANGELOG=$(git log --no-merges --pretty=format:'* %s (%h)' "$TAG")
+          fi
+          if [ -z "$CHANGELOG" ]; then
+            CHANGELOG="* No new commits since ${PREVIOUS_TAG:-repository start}"
+          fi
+          {
+            echo 'CHANGELOG<<EOF'
+            echo "$CHANGELOG"
+            echo 'EOF'
+          } >> "$GITHUB_ENV"
+
+      - name: 发布 Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: ${{ github.ref_name }}
+          body: ${{ env.CHANGELOG }}
+          files: dist/*.exe
+          fail_on_unmatched_files: true
+          draft: false
+          prerelease: false
