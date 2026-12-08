@@ -1,6 +1,7 @@
+use std::collections::HashMap;
 use std::fs::{self, OpenOptions};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
 use bytemuck::{Pod, Zeroable};
@@ -9,6 +10,7 @@ use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
 use winit::event::{ElementState, MouseButton, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
+use winit::keyboard::{Key, NamedKey};
 use winit::window::{Icon, Window, WindowAttributes, WindowId};
 
 #[cfg(windows)]
@@ -16,10 +18,13 @@ use winit::platform::windows::WindowAttributesExtWindows;
 
 use crate::{Backend, load_icon_rgba};
 
-const TOGGLE_X: f32 = 16.0;
-const TOGGLE_Y: f32 = 16.0;
-const TOGGLE_W: f32 = 150.0;
-const TOGGLE_H: f32 = 22.0;
+const SPEED_MIN: f32 = 0.0;
+const SPEED_MAX: f32 = 100.0;
+const PANEL_MARGIN: f32 = 16.0;
+const PANEL_W: f32 = 258.0;
+const PANEL_ROW_H: f32 = 26.0;
+const PANEL_H: f32 = 160.0;
+const PITCH_LIMIT: f32 = 1.4;
 
 const WINDOW_BASE_X: i32 = 48;
 const WINDOW_BASE_Y: i32 = 48;
@@ -182,7 +187,6 @@ struct GpuState {
     config: wgpu::SurfaceConfiguration,
     pipeline: wgpu::RenderPipeline,
     vertex_buffer: wgpu::Buffer,
-    started_at: Instant,
     vsync: bool,
 }
 
@@ -323,7 +327,7 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
             cache: None,
         });
 
-        let max_vertices = 16384_u64;
+        let max_vertices = 160_000_u64;
         let vertex_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Renderer Test Vertices"),
             size: max_vertices * std::mem::size_of::<Vertex>() as u64,
@@ -339,7 +343,6 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
             config,
             pipeline,
             vertex_buffer,
-            started_at: Instant::now(),
             vsync,
         })
     }
@@ -363,7 +366,7 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
         self.surface.configure(&self.device, &self.config);
     }
 
-    fn render(&mut self, window: &Window, fps: f32) {
+    fn render(&mut self, window: &Window, fps: f32, rotation: Quat, spin: bool, reverse: bool, speed: f32, shape: Shape, dropdown_open: bool, speed_label: &str) {
         let frame = match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(frame)
             | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => frame,
@@ -381,12 +384,18 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
         let vertices = make_vertices(
             logical_size.width.max(1.0),
             logical_size.height.max(1.0),
-            self.started_at.elapsed().as_secs_f32() * std::f32::consts::TAU,
+            rotation,
             self.vsync,
+            spin,
+            reverse,
+            speed,
+            shape,
+            dropdown_open,
+            speed_label,
             fps,
         );
 
-        if vertices.len() > 16384 {
+        if vertices.len() > 160_000 {
             return;
         }
 
@@ -411,9 +420,9 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
                     resolve_target: None,
                     ops: wgpu::Operations {
                         load: wgpu::LoadOp::Clear(wgpu::Color {
-                            r: 17.0 / 255.0,
-                            g: 17.0 / 255.0,
-                            b: 17.0 / 255.0,
+                            r: 18.0 / 255.0,
+                            g: 18.0 / 255.0,
+                            b: 18.0 / 255.0,
                             a: 1.0,
                         }),
                         store: wgpu::StoreOp::Store,
@@ -527,88 +536,255 @@ fn push_text(
     text_width(text, scale)
 }
 
-fn make_vertices(width: f32, height: f32, angle: f32, vsync: bool, fps: f32) -> Vec<Vertex> {
-    let mut vertices = Vec::with_capacity(16384);
+fn make_vertices(
+    width: f32,
+    height: f32,
+    rotation: Quat,
+    vsync: bool,
+    spin: bool,
+    reverse: bool,
+    speed: f32,
+    shape: Shape,
+    dropdown_open: bool,
+    speed_label: &str,
+    fps: f32,
+) -> Vec<Vertex> {
+    let mut vertices = Vec::with_capacity(160_000);
     let white = [234.0 / 255.0, 234.0 / 255.0, 234.0 / 255.0, 1.0];
     let gray = [160.0 / 255.0, 160.0 / 255.0, 160.0 / 255.0, 1.0];
 
-    draw_icosahedron(&mut vertices, width, height, angle);
-
-    // 右上角显示当前窗口逻辑尺寸
-    let size_text = format!("{} x {}", width.round() as u32, height.round() as u32);
-    let size_scale = 2.0_f32;
-    let size_w = text_width(&size_text, size_scale);
-    push_text(
-        &mut vertices,
-        &size_text,
-        width - 16.0 - size_w,
-        16.0,
-        size_scale,
-        gray,
-        width,
-        height,
-    );
-
-    let cb_x = TOGGLE_X;
-    let cb_y = TOGGLE_Y;
-    let cb = 16.0_f32;
-    let cb_border = 2.0_f32;
-    add_rect(&mut vertices, cb_x, cb_y, cb, cb_border, width, height, 0.0, white);
-    add_rect(
-        &mut vertices,
-        cb_x,
-        cb_y + cb - cb_border,
-        cb,
-        cb_border,
-        width,
-        height,
-        0.0,
-        white,
-    );
-    add_rect(&mut vertices, cb_x, cb_y, cb_border, cb, width, height, 0.0, white);
-    add_rect(
-        &mut vertices,
-        cb_x + cb - cb_border,
-        cb_y,
-        cb_border,
-        cb,
-        width,
-        height,
-        0.0,
-        white,
-    );
-    if vsync {
-        let inset = 4.0_f32;
-        add_rect(
-            &mut vertices,
-            cb_x + inset,
-            cb_y + inset,
-            cb - inset * 2.0,
-            cb - inset * 2.0,
-            width,
-            height,
-            0.0,
-            white,
-        );
+    if shape.is_globe() {
+        draw_globe(&mut vertices, width, height, rotation, globe_data(shape));
+    } else {
+        let (points, edges) = polyhedron_geometry(shape);
+        draw_polyhedron(&mut vertices, width, height, rotation, &points, &edges);
     }
-    let label = if vsync { "VSync On" } else { "VSync Off" };
-    push_text(&mut vertices, label, cb_x + cb + 8.0, cb_y, 2.0, gray, width, height);
 
     let fps_text = format!("FPS {}", fps.round() as u32);
-    push_text(&mut vertices, &fps_text, cb_x, cb_y + cb + 8.0, 2.0, gray, width, height);
+    push_text_right(&mut vertices, width, height, right_row_y(0), &fps_text, 2.0, gray);
+
+    let size_text = format!("{} x {}", width.round() as u32, height.round() as u32);
+    push_text_right(&mut vertices, width, height, right_row_y(1), &size_text, 2.0, gray);
+
+    let left = panel_left(width);
+    let top = panel_top(height);
+
+    let dropdown_y = panel_row_y(top, 0);
+    add_rect(&mut vertices, left, dropdown_y, PANEL_W, 2.0, width, height, 0.0, white);
+    add_rect(&mut vertices, left, dropdown_y + 20.0, PANEL_W, 2.0, width, height, 0.0, white);
+    add_rect(&mut vertices, left, dropdown_y, 2.0, 22.0, width, height, 0.0, white);
+    add_rect(&mut vertices, left + PANEL_W - 2.0, dropdown_y, 2.0, 22.0, width, height, 0.0, white);
+    push_text(&mut vertices, shape.label(), left + 8.0, dropdown_y + 3.0, 2.0, gray, width, height);
+    push_text(&mut vertices, "v", left + PANEL_W - 16.0, dropdown_y + 3.0, 2.0, gray, width, height);
+    if dropdown_open {
+        for (index, option) in SHAPES.iter().enumerate() {
+            let option_y = dropdown_y - (index as f32 + 1.0) * 22.0;
+            push_text(&mut vertices, option.label(), left + 8.0, option_y + 3.0, 2.0, gray, width, height);
+        }
+    }
+
+    let vsync_label = if vsync { "VSync On" } else { "VSync Off" };
+    push_panel_toggle(&mut vertices, width, height, left, panel_row_y(top, 1), vsync_label, vsync, white, gray);
+
+    let spin_label = if spin { "Spin On" } else { "Spin Off" };
+    push_panel_toggle(&mut vertices, width, height, left, panel_row_y(top, 2), spin_label, spin, white, gray);
+
+    let reverse_label = if reverse { "Reverse On" } else { "Reverse Off" };
+    push_panel_toggle(&mut vertices, width, height, left, panel_row_y(top, 3), reverse_label, reverse, white, gray);
+
+    let speed_row_y = panel_row_y(top, 4);
+    push_text(&mut vertices, speed_label, left + 24.0, speed_row_y, 2.0, gray, width, height);
+    let track_left = left + 24.0;
+    let track_width = PANEL_W - 24.0;
+    let ratio = ((speed - SPEED_MIN) / (SPEED_MAX - SPEED_MIN)).clamp(0.0, 1.0);
+    let bar_y = speed_row_y + 22.0;
+    add_rect(&mut vertices, track_left, bar_y, track_width, 2.0, width, height, 0.0, gray);
+    add_rect(&mut vertices, track_left, bar_y, track_width * ratio, 2.0, width, height, 0.0, white);
+
+    let reset_row_y = panel_row_y(top, 4) + 32.0;
+    add_rect(&mut vertices, left, reset_row_y, PANEL_W, 2.0, width, height, 0.0, white);
+    add_rect(&mut vertices, left, reset_row_y + 20.0, PANEL_W, 2.0, width, height, 0.0, white);
+    add_rect(&mut vertices, left, reset_row_y, 2.0, 22.0, width, height, 0.0, white);
+    add_rect(&mut vertices, left + PANEL_W - 2.0, reset_row_y, 2.0, 22.0, width, height, 0.0, white);
+    let reset_w = text_width("Reset", 2.0);
+    let reset_x = left + (PANEL_W - reset_w) * 0.5;
+    push_text(&mut vertices, "Reset", reset_x, reset_row_y + 3.0, 2.0, gray, width, height);
 
     vertices
 }
 
-fn draw_icosahedron(vertices: &mut Vec<Vertex>, width: f32, height: f32, angle: f32) {
-    const PHI: f32 = 1.618_034;
-    let radius = width.min(height) * 0.32;
-    let cx = width * 0.5;
-    let cy = height * 0.5;
-    let focal = 3.0_f32;
-    let tilt = 0.35_f32;
+fn right_row_y(index: usize) -> f32 {
+    16.0 + index as f32 * 26.0
+}
 
-    let base: [[f32; 3]; 12] = [
+fn panel_left(width: f32) -> f32 {
+    width - PANEL_W - PANEL_MARGIN
+}
+
+fn panel_top(height: f32) -> f32 {
+    height - PANEL_H - PANEL_MARGIN
+}
+
+fn panel_row_y(top: f32, index: usize) -> f32 {
+    top + index as f32 * PANEL_ROW_H
+}
+
+fn push_text_right(
+    vertices: &mut Vec<Vertex>,
+    width: f32,
+    height: f32,
+    row_y: f32,
+    label: &str,
+    scale: f32,
+    color: [f32; 4],
+) {
+    let text_w = text_width(label, scale);
+    push_text(vertices, label, width - 16.0 - text_w, row_y, scale, color, width, height);
+}
+
+fn push_panel_toggle(
+    vertices: &mut Vec<Vertex>,
+    width: f32,
+    height: f32,
+    left: f32,
+    row_y: f32,
+    label: &str,
+    checked: bool,
+    white: [f32; 4],
+    gray: [f32; 4],
+) {
+    let cb = 16.0_f32;
+    let cb_border = 2.0_f32;
+    add_rect(vertices, left, row_y, cb, cb_border, width, height, 0.0, white);
+    add_rect(vertices, left, row_y + cb - cb_border, cb, cb_border, width, height, 0.0, white);
+    add_rect(vertices, left, row_y, cb_border, cb, width, height, 0.0, white);
+    add_rect(vertices, left + cb - cb_border, row_y, cb_border, cb, width, height, 0.0, white);
+    if checked {
+        let inset = 4.0_f32;
+        add_rect(vertices, left + inset, row_y + inset, cb - inset * 2.0, cb - inset * 2.0, width, height, 0.0, white);
+    }
+    push_text(vertices, label, left + cb + 8.0, row_y, 2.0, gray, width, height);
+}
+
+fn speed_from_x(x: f32, track_left: f32, track_width: f32) -> f32 {
+    let ratio = ((x - track_left) / track_width).clamp(0.0, 1.0);
+    SPEED_MIN + ratio * (SPEED_MAX - SPEED_MIN)
+}
+
+#[derive(Clone, Copy)]
+struct Quat {
+    w: f32,
+    x: f32,
+    y: f32,
+    z: f32,
+}
+
+impl Quat {
+    fn from_axis_angle(axis: [f32; 3], angle: f32) -> Self {
+        let (s, c) = (angle * 0.5).sin_cos();
+        Self { w: c, x: axis[0] * s, y: axis[1] * s, z: axis[2] * s }
+    }
+
+    fn multiply(self, rhs: Self) -> Self {
+        Self {
+            w: self.w * rhs.w - self.x * rhs.x - self.y * rhs.y - self.z * rhs.z,
+            x: self.w * rhs.x + self.x * rhs.w + self.y * rhs.z - self.z * rhs.y,
+            y: self.w * rhs.y - self.x * rhs.z + self.y * rhs.w + self.z * rhs.x,
+            z: self.w * rhs.z + self.x * rhs.y - self.y * rhs.x + self.z * rhs.w,
+        }
+    }
+
+    fn rotate(self, v: [f32; 3]) -> [f32; 3] {
+        let tx = 2.0 * (self.y * v[2] - self.z * v[1]);
+        let ty = 2.0 * (self.z * v[0] - self.x * v[2]);
+        let tz = 2.0 * (self.x * v[1] - self.y * v[0]);
+        [
+            v[0] + self.w * tx + (self.y * tz - self.z * ty),
+            v[1] + self.w * ty + (self.z * tx - self.x * tz),
+            v[2] + self.w * tz + (self.x * ty - self.y * tx),
+        ]
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Shape {
+    Triangle,
+    Square,
+    Cube,
+    Octahedron,
+    Icosahedron,
+    Geodesic1,
+    Geodesic2,
+    GlobeMap1,
+    GlobeMap2,
+}
+
+const SHAPES: [Shape; 9] = [
+    Shape::Triangle,
+    Shape::Square,
+    Shape::Cube,
+    Shape::Octahedron,
+    Shape::Icosahedron,
+    Shape::Geodesic1,
+    Shape::Geodesic2,
+    Shape::GlobeMap1,
+    Shape::GlobeMap2,
+];
+
+impl Shape {
+    fn label(self) -> &'static str {
+        match self {
+            Shape::Triangle => "Triangle",
+            Shape::Square => "Square",
+            Shape::Cube => "Cube",
+            Shape::Octahedron => "Octahedron",
+            Shape::Icosahedron => "Icosahedron",
+            Shape::Geodesic1 => "Geodesic 1",
+            Shape::Geodesic2 => "Geodesic 2",
+            Shape::GlobeMap1 => "Globe map1",
+            Shape::GlobeMap2 => "Globe map2",
+        }
+    }
+
+    fn is_globe(self) -> bool {
+        matches!(self, Shape::GlobeMap1 | Shape::GlobeMap2)
+    }
+}
+
+fn dist3(a: [f32; 3], b: [f32; 3]) -> f32 {
+    let dx = a[0] - b[0];
+    let dy = a[1] - b[1];
+    let dz = a[2] - b[2];
+    (dx * dx + dy * dy + dz * dz).sqrt()
+}
+
+fn sphere_midpoint(
+    points: &mut Vec<[f32; 3]>,
+    cache: &mut HashMap<u64, usize>,
+    a: usize,
+    b: usize,
+) -> usize {
+    let (lo, hi) = if a < b { (a, b) } else { (b, a) };
+    let key = ((lo as u64) << 32) | (hi as u64);
+    if let Some(&index) = cache.get(&key) {
+        return index;
+    }
+    let pa = points[a];
+    let pb = points[b];
+    let mut m = [pa[0] + pb[0], pa[1] + pb[1], pa[2] + pb[2]];
+    let len = (m[0] * m[0] + m[1] * m[1] + m[2] * m[2])
+        .sqrt()
+        .max(0.0001);
+    m = [m[0] / len, m[1] / len, m[2] / len];
+    let index = points.len();
+    points.push(m);
+    cache.insert(key, index);
+    index
+}
+
+fn icosahedron_geometry(level: usize) -> (Vec<[f32; 3]>, Vec<(usize, usize)>) {
+    const PHI: f32 = 1.618_034;
+    let base = [
         [-1.0, PHI, 0.0],
         [1.0, PHI, 0.0],
         [-1.0, -PHI, 0.0],
@@ -622,30 +798,16 @@ fn draw_icosahedron(vertices: &mut Vec<Vertex>, width: f32, height: f32, angle: 
         [-PHI, 0.0, -1.0],
         [-PHI, 0.0, 1.0],
     ];
-
     let norm = (1.0 + PHI * PHI).sqrt();
-    let cos_a = angle.cos();
-    let sin_a = angle.sin();
-    let cos_t = tilt.cos();
-    let sin_t = tilt.sin();
-
-    let mut projected = [(0.0_f32, 0.0_f32, 0.0_f32); 12];
-    for (i, v) in base.iter().enumerate() {
-        let x = v[0] / norm;
-        let y = v[1] / norm;
-        let z = v[2] / norm;
-        let x1 = x * cos_a + z * sin_a;
-        let z1 = -x * sin_a + z * cos_a;
-        let y2 = y * cos_t - z1 * sin_t;
-        let z2 = y * sin_t + z1 * cos_t;
-        let persp = focal / (focal - z2);
-        projected[i] = (cx + x1 * radius * persp, cy - y2 * radius * persp, z2);
-    }
+    let mut points: Vec<[f32; 3]> = base
+        .iter()
+        .map(|v| [v[0] / norm, v[1] / norm, v[2] / norm])
+        .collect();
 
     let mut min_edge = f32::MAX;
     for i in 0..12 {
         for j in (i + 1)..12 {
-            let d = vec3_distance(&base, i, j);
+            let d = dist3(points[i], points[j]);
             if d < min_edge {
                 min_edge = d;
             }
@@ -653,37 +815,399 @@ fn draw_icosahedron(vertices: &mut Vec<Vertex>, width: f32, height: f32, angle: 
     }
     let threshold = min_edge * 1.05;
 
+    let mut faces: Vec<(usize, usize, usize)> = Vec::new();
     for i in 0..12 {
         for j in (i + 1)..12 {
-            if vec3_distance(&base, i, j) > threshold {
-                continue;
+            for k in (j + 1)..12 {
+                if dist3(points[i], points[j]) <= threshold
+                    && dist3(points[j], points[k]) <= threshold
+                    && dist3(points[i], points[k]) <= threshold
+                {
+                    faces.push((i, j, k));
+                }
             }
-            let (x1, y1, z1) = projected[i];
-            let (x2, y2, z2) = projected[j];
-            let depth = ((z1 + z2) * 0.5 + 1.0) * 0.5;
-            let shade = 0.30 + 0.70 * depth.clamp(0.0, 1.0);
-            add_line(
-                vertices,
-                x1,
-                y1,
-                x2,
-                y2,
-                2.0,
-                width,
-                height,
-                [shade, shade, shade, 1.0],
-            );
         }
+    }
+
+    for _ in 0..level {
+        let mut cache: HashMap<u64, usize> = HashMap::new();
+        let mut next_faces: Vec<(usize, usize, usize)> = Vec::new();
+        for &(a, b, c) in &faces {
+            let ab = sphere_midpoint(&mut points, &mut cache, a, b);
+            let bc = sphere_midpoint(&mut points, &mut cache, b, c);
+            let ca = sphere_midpoint(&mut points, &mut cache, c, a);
+            next_faces.push((a, ab, ca));
+            next_faces.push((b, bc, ab));
+            next_faces.push((c, ca, bc));
+            next_faces.push((ab, bc, ca));
+        }
+        faces = next_faces;
+    }
+
+    let mut edges: Vec<(usize, usize)> = Vec::new();
+    for &(a, b, c) in &faces {
+        for (x, y) in [(a, b), (b, c), (c, a)] {
+            let (lo, hi) = if x < y { (x, y) } else { (y, x) };
+            if !edges.iter().any(|&(ex, ey)| ex == lo && ey == hi) {
+                edges.push((lo, hi));
+            }
+        }
+    }
+    (points, edges)
+}
+
+fn polyhedron_geometry(shape: Shape) -> (Vec<[f32; 3]>, Vec<(usize, usize)>) {
+    match shape {
+        Shape::Triangle => (
+            vec![[0.0, 0.9, 0.0], [-0.78, -0.45, 0.0], [0.78, -0.45, 0.0]],
+            vec![(0, 1), (1, 2), (2, 0)],
+        ),
+        Shape::Square => (
+            vec![
+                [-0.7, -0.7, 0.0],
+                [0.7, -0.7, 0.0],
+                [0.7, 0.7, 0.0],
+                [-0.7, 0.7, 0.0],
+            ],
+            vec![(0, 1), (1, 2), (2, 3), (3, 0)],
+        ),
+        Shape::Cube => {
+            let mut points = Vec::new();
+            for &x in &[-1.0_f32, 1.0] {
+                for &y in &[-1.0_f32, 1.0] {
+                    for &z in &[-1.0_f32, 1.0] {
+                        points.push([x * 0.6, y * 0.6, z * 0.6]);
+                    }
+                }
+            }
+            let idx = |x: usize, y: usize, z: usize| x * 4 + y * 2 + z;
+            let mut edges = Vec::new();
+            for x in 0..2 {
+                for y in 0..2 {
+                    edges.push((idx(x, y, 0), idx(x, y, 1)));
+                }
+            }
+            for x in 0..2 {
+                for z in 0..2 {
+                    edges.push((idx(x, 0, z), idx(x, 1, z)));
+                }
+            }
+            for y in 0..2 {
+                for z in 0..2 {
+                    edges.push((idx(0, y, z), idx(1, y, z)));
+                }
+            }
+            (points, edges)
+        }
+        Shape::Octahedron => {
+            let points = vec![
+                [1.0, 0.0, 0.0],
+                [-1.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0],
+                [0.0, -1.0, 0.0],
+                [0.0, 0.0, 1.0],
+                [0.0, 0.0, -1.0],
+            ];
+            let mut edges = Vec::new();
+            for a in 0..6 {
+                for b in (a + 1)..6 {
+                    let opposite = points[a][0] == -points[b][0]
+                        && points[a][1] == -points[b][1]
+                        && points[a][2] == -points[b][2];
+                    if !opposite {
+                        edges.push((a, b));
+                    }
+                }
+            }
+            (points, edges)
+        }
+        Shape::Icosahedron => icosahedron_geometry(0),
+        Shape::Geodesic1 => icosahedron_geometry(1),
+        Shape::Geodesic2 => icosahedron_geometry(2),
+        _ => (Vec::new(), Vec::new()),
     }
 }
 
-fn vec3_distance(points: &[[f32; 3]; 12], i: usize, j: usize) -> f32 {
-    let a = points[i];
-    let b = points[j];
-    let dx = a[0] - b[0];
-    let dy = a[1] - b[1];
-    let dz = a[2] - b[2];
-    (dx * dx + dy * dy + dz * dz).sqrt()
+fn draw_polyhedron(
+    vertices: &mut Vec<Vertex>,
+    width: f32,
+    height: f32,
+    rotation: Quat,
+    points: &[[f32; 3]],
+    edges: &[(usize, usize)],
+) {
+    let radius = width.min(height) * 0.32;
+    let cx = width * 0.5;
+    let cy = height * 0.5;
+    let focal = 3.0_f32;
+
+    let mut projected: Vec<(f32, f32, f32)> = Vec::with_capacity(points.len());
+    for p in points {
+        let rotated = rotation.rotate(*p);
+        let persp = focal / (focal - rotated[2]);
+        projected.push((
+            cx + rotated[0] * radius * persp,
+            cy - rotated[1] * radius * persp,
+            rotated[2],
+        ));
+    }
+
+    for &(i, j) in edges {
+        let (x1, y1, z1) = projected[i];
+        let (x2, y2, z2) = projected[j];
+        let depth = ((z1 + z2) * 0.5 + 1.0) * 0.5;
+        let shade = 0.3 + 0.7 * depth.clamp(0.0, 1.0);
+        add_line(
+            vertices,
+            x1,
+            y1,
+            x2,
+            y2,
+            2.0,
+            width,
+            height,
+            [shade, shade, shade, 1.0],
+        );
+    }
+}
+
+static GLOBE_MAP1: OnceLock<Vec<Vec<[f32; 2]>>> = OnceLock::new();
+static GLOBE_MAP2: OnceLock<Vec<Vec<[f32; 2]>>> = OnceLock::new();
+static GLOBE_GRATICULE: OnceLock<Vec<Vec<[f32; 2]>>> = OnceLock::new();
+
+fn globe_data(shape: Shape) -> &'static Vec<Vec<[f32; 2]>> {
+    match shape {
+        Shape::GlobeMap1 => {
+            GLOBE_MAP1.get_or_init(|| parse_topology(include_bytes!("../assets/map1.json")))
+        }
+        _ => GLOBE_MAP2.get_or_init(|| parse_topology(include_bytes!("../assets/map2.json"))),
+    }
+}
+
+fn globe_graticule() -> &'static Vec<Vec<[f32; 2]>> {
+    GLOBE_GRATICULE.get_or_init(build_graticule)
+}
+
+fn build_graticule() -> Vec<Vec<[f32; 2]>> {
+    let mut lines = Vec::new();
+    for lat in [-60.0_f32, -30.0, 0.0, 30.0, 60.0] {
+        let mut points = Vec::new();
+        let mut lon = -180.0_f32;
+        while lon <= 180.0 {
+            points.push([lon, lat]);
+            lon += 5.0;
+        }
+        lines.push(points);
+    }
+    let mut lon = -180.0_f32;
+    while lon < 180.0 {
+        let mut points = Vec::new();
+        let mut lat = -80.0_f32;
+        while lat <= 80.0 {
+            points.push([lon, lat]);
+            lat += 5.0;
+        }
+        lines.push(points);
+        lon += 30.0;
+    }
+    lines
+}
+
+fn parse_topology(bytes: &[u8]) -> Vec<Vec<[f32; 2]>> {
+    let root: serde_json::Value =
+        serde_json::from_slice(bytes).expect("invalid map-geography.json");
+    let scale = &root["transform"]["scale"];
+    let translate = &root["transform"]["translate"];
+    let sx = scale[0].as_f64().unwrap_or(1.0);
+    let sy = scale[1].as_f64().unwrap_or(1.0);
+    let tx = translate[0].as_f64().unwrap_or(0.0);
+    let ty = translate[1].as_f64().unwrap_or(0.0);
+
+    let mut arcs: Vec<Vec<[f32; 2]>> = Vec::new();
+    if let Some(arc_array) = root["arcs"].as_array() {
+        for arc in arc_array {
+            let mut x = 0.0_f64;
+            let mut y = 0.0_f64;
+            let mut points = Vec::new();
+            if let Some(deltas) = arc.as_array() {
+                for delta in deltas {
+                    if let Some(parts) = delta.as_array() {
+                        if parts.len() >= 2 {
+                            x += parts[0].as_f64().unwrap_or(0.0);
+                            y += parts[1].as_f64().unwrap_or(0.0);
+                            points.push([(tx + sx * x) as f32, (ty + sy * y) as f32]);
+                        }
+                    }
+                }
+            }
+            arcs.push(points);
+        }
+    }
+
+    let mut lines = Vec::new();
+    if let Some(geometry) = root["objects"].get("countries") {
+        collect_geometry(geometry, &arcs, &mut lines);
+    }
+    lines
+}
+
+fn collect_geometry(
+    node: &serde_json::Value,
+    arcs: &[Vec<[f32; 2]>],
+    out: &mut Vec<Vec<[f32; 2]>>,
+) {
+    match node.get("type").and_then(|value| value.as_str()) {
+        Some("GeometryCollection") => {
+            if let Some(children) = node.get("geometries").and_then(|value| value.as_array()) {
+                for child in children {
+                    collect_geometry(child, arcs, out);
+                }
+            }
+        }
+        Some("Polygon") => {
+            if let Some(rings) = node.get("arcs").and_then(|value| value.as_array()) {
+                for ring in rings {
+                    line_from_arcs(ring, arcs, out);
+                }
+            }
+        }
+        Some("MultiPolygon") => {
+            if let Some(polygons) = node.get("arcs").and_then(|value| value.as_array()) {
+                for polygon in polygons {
+                    if let Some(rings) = polygon.as_array() {
+                        for ring in rings {
+                            line_from_arcs(ring, arcs, out);
+                        }
+                    }
+                }
+            }
+        }
+        Some("MultiLineString") => {
+            if let Some(parts) = node.get("arcs").and_then(|value| value.as_array()) {
+                for part in parts {
+                    line_from_arcs(part, arcs, out);
+                }
+            }
+        }
+        Some("LineString") => {
+            if let Some(sequence) = node.get("arcs") {
+                line_from_arcs(sequence, arcs, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn line_from_arcs(
+    sequence: &serde_json::Value,
+    arcs: &[Vec<[f32; 2]>],
+    out: &mut Vec<Vec<[f32; 2]>>,
+) {
+    let mut points: Vec<[f32; 2]> = Vec::new();
+    if let Some(items) = sequence.as_array() {
+        for item in items {
+            let index = item.as_i64().unwrap_or(0);
+            let (arc_index, reversed) = if index < 0 {
+                ((!index) as usize, true)
+            } else {
+                (index as usize, false)
+            };
+            if let Some(arc) = arcs.get(arc_index) {
+                if reversed {
+                    for point in arc.iter().rev() {
+                        push_unique_point(&mut points, *point);
+                    }
+                } else {
+                    for point in arc.iter() {
+                        push_unique_point(&mut points, *point);
+                    }
+                }
+            }
+        }
+    }
+    if points.len() > 1 {
+        out.push(points);
+    }
+}
+
+fn push_unique_point(points: &mut Vec<[f32; 2]>, point: [f32; 2]) {
+    if points.last() != Some(&point) {
+        points.push(point);
+    }
+}
+
+fn project_lonlat(
+    lonlat: [f32; 2],
+    rotation: Quat,
+    radius: f32,
+    cx: f32,
+    cy: f32,
+    focal: f32,
+) -> (f32, f32, f32) {
+    let lon = lonlat[0].to_radians();
+    let lat = lonlat[1].to_radians();
+    let point = [lat.cos() * lon.sin(), lat.sin(), lat.cos() * lon.cos()];
+    let rotated = rotation.rotate(point);
+    let persp = focal / (focal - rotated[2]);
+    (
+        cx + rotated[0] * radius * persp,
+        cy - rotated[1] * radius * persp,
+        rotated[2],
+    )
+}
+
+fn draw_globe(
+    vertices: &mut Vec<Vertex>,
+    width: f32,
+    height: f32,
+    rotation: Quat,
+    lines: &[Vec<[f32; 2]>],
+) {
+    let radius = width.min(height) * 0.32;
+    let cx = width * 0.5;
+    let cy = height * 0.5;
+    let focal = 3.0_f32;
+
+    for line in globe_graticule() {
+        draw_globe_line(vertices, line, rotation, radius, cx, cy, focal, width, height, 0.35);
+    }
+    for line in lines {
+        draw_globe_line(vertices, line, rotation, radius, cx, cy, focal, width, height, 0.85);
+    }
+}
+
+fn draw_globe_line(
+    vertices: &mut Vec<Vertex>,
+    line: &[[f32; 2]],
+    rotation: Quat,
+    radius: f32,
+    cx: f32,
+    cy: f32,
+    focal: f32,
+    width: f32,
+    height: f32,
+    brightness: f32,
+) {
+    for pair in line.windows(2) {
+        let a = project_lonlat(pair[0], rotation, radius, cx, cy, focal);
+        let b = project_lonlat(pair[1], rotation, radius, cx, cy, focal);
+        if a.2 <= 0.0 || b.2 <= 0.0 {
+            continue;
+        }
+        let depth = ((a.2 + b.2) * 0.5).clamp(0.0, 1.0);
+        let shade = (0.2 + brightness * depth).clamp(0.0, 1.0);
+        add_line(
+            vertices,
+            a.0,
+            a.1,
+            b.0,
+            b.1,
+            2.0,
+            width,
+            height,
+            [shade, shade, shade, 1.0],
+        );
+    }
 }
 
 fn add_line(
@@ -718,13 +1242,21 @@ fn add_line(
     }
 }
 
-fn toggle_rect_contains(x: f32, y: f32) -> bool {
-    x >= TOGGLE_X && x <= TOGGLE_X + TOGGLE_W && y >= TOGGLE_Y && y <= TOGGLE_Y + TOGGLE_H
-}
+
+
+
 
 enum RenderCommand {
     Resize(u32, u32),
     SetVsync(bool),
+    ToggleSpin,
+    ToggleReverse,
+    SetSpeed(f32),
+    SetSpeedInput(Option<String>),
+    RotateBy { dx: f32, dy: f32 },
+    Reset,
+    SetDropdown(bool),
+    SelectShape(Shape),
     Exit,
 }
 
@@ -736,6 +1268,12 @@ struct RenderWindowApp {
     error: Option<String>,
     vsync: bool,
     cursor: Option<(f32, f32)>,
+    drag_last: Option<(f32, f32)>,
+    speed_drag: bool,
+    speed: f32,
+    speed_edit: bool,
+    speed_buf: String,
+    dropdown_open: bool,
     tx: Option<std::sync::mpsc::Sender<RenderCommand>>,
     handle: Option<std::thread::JoinHandle<()>>,
     pid: u32,
@@ -840,7 +1378,25 @@ impl ApplicationHandler for RenderWindowApp {
             }
             WindowEvent::CursorMoved { position, .. } => {
                 let logical = position.to_logical::<f32>(window.scale_factor());
-                self.cursor = Some((logical.x, logical.y));
+                let cursor = (logical.x, logical.y);
+                self.cursor = Some(cursor);
+                if self.speed_drag {
+                    let size = window.inner_size().to_logical::<f32>(window.scale_factor());
+                    let track_left = panel_left(size.width) + 24.0;
+                    let track_width = PANEL_W - 24.0;
+                    let speed = speed_from_x(cursor.0, track_left, track_width);
+                    self.speed = speed;
+                    if let Some(tx) = self.tx.as_ref() {
+                        let _ = tx.send(RenderCommand::SetSpeed(speed));
+                    }
+                } else if let Some(last) = self.drag_last {
+                    let dx = cursor.0 - last.0;
+                    let dy = cursor.1 - last.1;
+                    if let Some(tx) = self.tx.as_ref() {
+                        let _ = tx.send(RenderCommand::RotateBy { dx, dy });
+                    }
+                    self.drag_last = Some(cursor);
+                }
             }
             WindowEvent::MouseInput {
                 state: ElementState::Pressed,
@@ -848,11 +1404,135 @@ impl ApplicationHandler for RenderWindowApp {
                 ..
             } => {
                 if let Some((cx, cy)) = self.cursor {
-                    if toggle_rect_contains(cx, cy) {
-                        self.vsync = !self.vsync;
-                        if let Some(tx) = self.tx.as_ref() {
-                            let _ = tx.send(RenderCommand::SetVsync(self.vsync));
+                    let size = window.inner_size().to_logical::<f32>(window.scale_factor());
+                    let left = panel_left(size.width);
+                    let top = panel_top(size.height);
+                    let row_dd = panel_row_y(top, 0);
+                    let row_vs = panel_row_y(top, 1);
+                    let row_sp = panel_row_y(top, 2);
+                    let row_rv = panel_row_y(top, 3);
+                    let row_speed = panel_row_y(top, 4);
+                    let row_reset = panel_row_y(top, 4) + 32.0;
+                    let in_panel = cx >= left && cx <= left + PANEL_W;
+                    let header_hit = in_panel && cy >= row_dd && cy <= row_dd + 22.0;
+                    if self.dropdown_open {
+                        if header_hit {
+                            self.dropdown_open = false;
+                            if let Some(tx) = self.tx.as_ref() {
+                                let _ = tx.send(RenderCommand::SetDropdown(false));
+                            }
+                        } else if in_panel && cy < row_dd && cy >= row_dd - (SHAPES.len() as f32) * 22.0 {
+                            let index = ((row_dd - cy) / 22.0).floor() as usize;
+                            if index < SHAPES.len() {
+                                if let Some(tx) = self.tx.as_ref() {
+                                    let _ = tx.send(RenderCommand::SelectShape(SHAPES[index]));
+                                }
+                            }
+                            self.dropdown_open = false;
+                            if let Some(tx) = self.tx.as_ref() {
+                                let _ = tx.send(RenderCommand::SetDropdown(false));
+                            }
+                        } else {
+                            self.dropdown_open = false;
+                            if let Some(tx) = self.tx.as_ref() {
+                                let _ = tx.send(RenderCommand::SetDropdown(false));
+                            }
                         }
+                    } else if header_hit {
+                        self.dropdown_open = true;
+                        if let Some(tx) = self.tx.as_ref() {
+                            let _ = tx.send(RenderCommand::SetDropdown(true));
+                        }
+                    } else if in_panel {
+                        if cy >= row_vs && cy <= row_vs + 22.0 {
+                            self.vsync = !self.vsync;
+                            if let Some(tx) = self.tx.as_ref() {
+                                let _ = tx.send(RenderCommand::SetVsync(self.vsync));
+                            }
+                        } else if cy >= row_sp && cy <= row_sp + 22.0 {
+                            if let Some(tx) = self.tx.as_ref() {
+                                let _ = tx.send(RenderCommand::ToggleSpin);
+                            }
+                        } else if cy >= row_rv && cy <= row_rv + 22.0 {
+                            if let Some(tx) = self.tx.as_ref() {
+                                let _ = tx.send(RenderCommand::ToggleReverse);
+                            }
+                        } else if cy >= row_speed && cy <= row_speed + 18.0 {
+                            self.speed_edit = true;
+                            self.speed_buf = format!("{:.2}", self.speed);
+                            if let Some(tx) = self.tx.as_ref() {
+                                let _ = tx.send(RenderCommand::SetSpeedInput(Some(self.speed_buf.clone())));
+                            }
+                        } else if cy >= row_speed + 18.0 && cy <= row_speed + 26.0 {
+                            self.speed_edit = false;
+                            self.speed_drag = true;
+                            let track_left = left + 24.0;
+                            let track_width = PANEL_W - 24.0;
+                            let speed = speed_from_x(cx, track_left, track_width);
+                            self.speed = speed;
+                            if let Some(tx) = self.tx.as_ref() {
+                                let _ = tx.send(RenderCommand::SetSpeedInput(None));
+                                let _ = tx.send(RenderCommand::SetSpeed(speed));
+                            }
+                        } else if cy >= row_reset && cy <= row_reset + 22.0 {
+                            if let Some(tx) = self.tx.as_ref() {
+                                let _ = tx.send(RenderCommand::Reset);
+                            }
+                        }
+                    } else {
+                        self.drag_last = Some((cx, cy));
+                    }
+                }
+            }
+            WindowEvent::MouseInput {
+                state: ElementState::Released,
+                button: MouseButton::Left,
+                ..
+            } => {
+                self.drag_last = None;
+                self.speed_drag = false;
+            }
+            WindowEvent::KeyboardInput { event, .. } => {
+                if self.speed_edit && event.state == ElementState::Pressed {
+                    match &event.logical_key {
+                        Key::Character(text) => {
+                            for ch in text.chars() {
+                                if ch.is_ascii_digit() || ch == '.' {
+                                    if self.speed_buf.len() < 12 {
+                                        self.speed_buf.push(ch);
+                                    }
+                                }
+                            }
+                            if let Some(tx) = self.tx.as_ref() {
+                                let _ = tx.send(RenderCommand::SetSpeedInput(Some(self.speed_buf.clone())));
+                            }
+                        }
+                        Key::Named(NamedKey::Backspace) => {
+                            self.speed_buf.pop();
+                            if let Some(tx) = self.tx.as_ref() {
+                                let _ = tx.send(RenderCommand::SetSpeedInput(Some(self.speed_buf.clone())));
+                            }
+                        }
+                        Key::Named(NamedKey::Enter) => {
+                            if let Ok(value) = self.speed_buf.trim().parse::<f32>() {
+                                let value = value.clamp(SPEED_MIN, SPEED_MAX);
+                                self.speed = value;
+                                if let Some(tx) = self.tx.as_ref() {
+                                    let _ = tx.send(RenderCommand::SetSpeed(value));
+                                }
+                            }
+                            self.speed_edit = false;
+                            if let Some(tx) = self.tx.as_ref() {
+                                let _ = tx.send(RenderCommand::SetSpeedInput(None));
+                            }
+                        }
+                        Key::Named(NamedKey::Escape) => {
+                            self.speed_edit = false;
+                            if let Some(tx) = self.tx.as_ref() {
+                                let _ = tx.send(RenderCommand::SetSpeedInput(None));
+                            }
+                        }
+                        _ => {}
                     }
                 }
             }
@@ -869,19 +1549,60 @@ fn render_loop(
     let mut frame_count = 0_u32;
     let mut fps = 0.0_f32;
     let mut fps_start = Instant::now();
+    let mut yaw = -105.0_f32.to_radians();
+    let mut pitch = 30.0_f32.to_radians();
+    let mut spin = true;
+    let mut reverse = false;
+    let mut shape = Shape::Geodesic2;
+    let mut dropdown_open = false;
+    let mut speed = 1_f32;
+    let mut speed_input: Option<String> = None;
+    let mut last_tick = Instant::now();
 
     loop {
         loop {
             match rx.try_recv() {
                 Ok(RenderCommand::Resize(w, h)) => gpu.resize(PhysicalSize::new(w, h)),
                 Ok(RenderCommand::SetVsync(v)) => gpu.set_vsync(v),
+                Ok(RenderCommand::ToggleSpin) => spin = !spin,
+                Ok(RenderCommand::ToggleReverse) => reverse = !reverse,
+                Ok(RenderCommand::SetDropdown(value)) => dropdown_open = value,
+                Ok(RenderCommand::SelectShape(value)) => shape = value,
+                Ok(RenderCommand::SetSpeed(value)) => {
+                    speed = value.clamp(SPEED_MIN, SPEED_MAX);
+                }
+                Ok(RenderCommand::SetSpeedInput(value)) => {
+                    speed_input = value;
+                }
+                Ok(RenderCommand::RotateBy { dx, dy }) => {
+                    yaw = (yaw + dx * 0.01).rem_euclid(std::f32::consts::TAU);
+                    pitch = (pitch + dy * 0.01).clamp(-PITCH_LIMIT, PITCH_LIMIT);
+                }
+                Ok(RenderCommand::Reset) => {
+                    yaw = -105.0_f32.to_radians();
+                    pitch = 30.0_f32.to_radians();
+                }
                 Ok(RenderCommand::Exit) => return,
                 Err(std::sync::mpsc::TryRecvError::Empty) => break,
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => return,
             }
         }
 
-        gpu.render(&window, fps);
+        let now = Instant::now();
+        let dt = now.duration_since(last_tick).as_secs_f32();
+        last_tick = now;
+        if spin {
+            let direction = if reverse { -1.0 } else { 1.0 };
+            yaw = (yaw + dt * speed * direction).rem_euclid(std::f32::consts::TAU);
+        }
+
+        let speed_label = match &speed_input {
+            Some(buffer) => format!("Speed {}", buffer),
+            None => format!("Speed {:.2}", speed),
+        };
+        let rotation = Quat::from_axis_angle([1.0, 0.0, 0.0], pitch)
+            .multiply(Quat::from_axis_angle([0.0, 1.0, 0.0], yaw));
+        gpu.render(&window, fps, rotation, spin, reverse, speed, shape, dropdown_open, &speed_label);
 
         frame_count += 1;
         let elapsed = fps_start.elapsed().as_secs_f32();
@@ -910,7 +1631,13 @@ pub fn run_render_window(
         error: None,
         vsync,
         cursor: None,
-        tx: None,
+        drag_last: None,
+        speed_drag: false,
+        speed: 0.9,
+        speed_edit: false,
+    speed_buf: String::new(),
+    dropdown_open: false,
+    tx: None,
         handle: None,
         pid: 0,
         assigned: (0, 0),
