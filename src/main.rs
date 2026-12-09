@@ -17,7 +17,7 @@ enum Backend {
 }
 
 impl Backend {
-    const ALL: [Self; 3] = [Self::DirectX12, Self::OpenGl, Self::Vulkan];
+    const ALL: [Self; 3] = [Self::DirectX12, Self::Vulkan, Self::OpenGl];
 
     fn label(self) -> &'static str {
         match self {
@@ -43,10 +43,19 @@ impl Backend {
             _ => None,
         }
     }
+
+    fn backends_flag(self) -> wgpu::Backends {
+        match self {
+            Self::DirectX12 => wgpu::Backends::DX12,
+            Self::Vulkan => wgpu::Backends::VULKAN,
+            Self::OpenGl => wgpu::Backends::GL,
+        }
+    }
 }
 
 struct RendererTestApp {
     backend: Backend,
+    available_backends: Vec<Backend>,
     width: u32,
     height: u32,
     default_vsync: bool,
@@ -62,8 +71,12 @@ impl RendererTestApp {
         let is_dark = detect_system_dark_mode();
         apply_theme(&cc.egui_ctx, is_dark);
 
+        let available_backends = detect_available_backends();
+        let backend = available_backends[0];
+
         Self {
-            backend: Backend::DirectX12,
+            backend,
+            available_backends,
             width: 1024,
             height: 576,
             default_vsync: false,
@@ -134,12 +147,13 @@ impl App for RendererTestApp {
             ui.spacing_mut().interact_size.y = 32.0;
             ui.add_space(4.0);
 
+            let available = self.available_backends.clone();
             egui::ComboBox::from_id_salt("backend_combo")
                 .selected_text(self.backend.label())
                 .width(ui.available_width())
                 .show_ui(ui, |ui| {
-                    for backend in Backend::ALL {
-                        ui.selectable_value(&mut self.backend, backend, backend.label());
+                    for backend in &available {
+                        ui.selectable_value(&mut self.backend, *backend, backend.label());
                     }
                 });
 
@@ -205,6 +219,23 @@ impl App for RendererTestApp {
             }
         });
     }
+}
+
+fn detect_available_backends() -> Vec<Backend> {
+    let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
+    descriptor.backends = wgpu::Backends::DX12 | wgpu::Backends::VULKAN | wgpu::Backends::GL;
+    let instance = wgpu::Instance::new(descriptor);
+
+    let mut available = Vec::new();
+    for backend in Backend::ALL {
+        if backend == Backend::OpenGl
+            || !pollster::block_on(instance.enumerate_adapters(backend.backends_flag()))
+                .is_empty()
+        {
+            available.push(backend);
+        }
+    }
+    available
 }
 
 fn detect_system_dark_mode() -> bool {
