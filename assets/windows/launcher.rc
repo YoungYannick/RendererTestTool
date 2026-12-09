@@ -1,0 +1,38 @@
+// winres invokes rc.exe even outside a Visual Studio developer shell.
+#define DS_SETFONT 0x40
+#define DS_CENTER 0x800
+#define WS_POPUP 0x80000000L
+#define WS_CAPTION 0x00C00000L
+#define WS_SYSMENU 0x00080000L
+#define WS_MINIMIZEBOX 0x00020000L
+#define WS_EX_APPWINDOW 0x00040000L
+#define CBS_DROPDOWNLIST 3
+#define CBS_OWNERDRAWFIXED 0x0010
+#define CBS_HASSTRINGS 0x0200
+#define WS_VSCROLL 0x00200000L
+#define WS_TABSTOP 0x00010000L
+#define SS_CENTERIMAGE 0x0200
+#define ES_CENTER 0x0001
+#define ES_NUMBER 0x2000
+#define ES_AUTOHSCROLL 0x0080
+#define IDOK 1
+100 DIALOGEX 0, 0, 228, 113
+STYLE DS_SETFONT | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX
+EXSTYLE WS_EX_APPWINDOW
+CLASS "RendererTestTool.Launcher"
+CAPTION "Renderer Test Tool"
+FONT 9, "Segoe UI"
+BEGIN
+    LTEXT           "&Graphics backend", -1, 8, 6, 156, 10
+    COMBOBOX        101, 8, 17, 156, 128, CBS_DROPDOWNLIST | CBS_OWNERDRAWFIXED | CBS_HASSTRINGS | WS_VSCROLL | WS_TABSTOP
+    PUSHBUTTON      "&Refresh", 102, 170, 17, 50, 17
+    LTEXT           "&Width", -1, 8, 38, 103, 10
+    EDITTEXT        103, 8, 48, 103, 17, ES_CENTER | ES_NUMBER | ES_AUTOHSCROLL | WS_TABSTOP
+    LTEXT           "&Height", -1, 117, 38, 103, 10
+    EDITTEXT        104, 117, 48, 103, 17, ES_CENTER | ES_NUMBER | ES_AUTOHSCROLL | WS_TABSTOP
+    AUTOCHECKBOX    "&V-Sync", 105, 8, 69, 103, 13
+    AUTOCHECKBOX    "Always on &top", 106, 117, 69, 103, 13
+    CONTROL         "", -1, "Static", 0x10, 8, 85, 212, 1
+    LTEXT           "", 107, 8, 90, 136, 17, SS_CENTERIMAGE
+    DEFPUSHBUTTON   "&Launch render", IDOK, 150, 90, 70, 17
+END

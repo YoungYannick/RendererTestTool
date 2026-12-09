@@ -37,6 +37,7 @@ try {
         }
 
         $targetDir = Join-Path $root $cfg.TargetDir
+        # build.rs uses the Cargo.toml version unless APP_VERSION overrides it.
         & cargo build --release --target-dir $targetDir
         if ($LASTEXITCODE -ne 0) { throw "cargo build 失败：$($cfg.Name)" }
 
