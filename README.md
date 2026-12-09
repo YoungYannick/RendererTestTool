@@ -48,7 +48,7 @@ cargo test --release measure_launcher_discovery -- --ignored --nocapture # 单�
 cargo test --release -- --include-ignored --nocapture # 对本机可用后端做完整场景测试，需图形驱动
 ```
 
-`dynamic` 版需要安装 VC++ 运行库，`static` 版免装。检测到 UPX 时，两者各额外生成一份 `-upx-<版本号>.zip`。每个 ZIP 的根目录都只有一个 `RendererTestTool.exe`
+构建和发布只生成两个带版本号的 ZIP：`dynamic` 版需要安装 VC++ 运行库，`static` 版免装
 
 
 ## 结构

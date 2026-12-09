@@ -30,22 +30,24 @@ jobs:
       - name: 安装 Rust 工具链
         uses: dtolnay/rust-toolchain@stable
 
-      - name: 安装 UPX
-        shell: pwsh
-        run: |
-          choco install upx -y --no-progress
-          upx --version
+      # - name: 安装 UPX
+      #   shell: pwsh
+      #   run: |
+      #     choco install upx -y --no-progress
+      #     upx --version
 
-      - name: 构建动态/静态 CRT 及 UPX 版本
+      - name: 构建动态和静态 CRT 版本
         shell: pwsh
         env:
           APP_VERSION: ${{ github.ref_name }}
         run: powershell -ExecutionPolicy Bypass -File .\build.ps1
 
-      - name: 校验四个 ZIP 及包内程序名
+      - name: 校验 ZIP 及包内程序名
         shell: pwsh
         run: |
-          foreach ($variant in 'dynamic', 'dynamic-upx', 'static', 'static-upx') {
+          $variants = @('dynamic', 'static')
+          # $variants += 'dynamic-upx', 'static-upx'
+          foreach ($variant in $variants) {
             $packages = @(Get-ChildItem -LiteralPath dist -Filter "RendererTestTool-*-$variant-$env:TAG.zip" -File)
             if ($packages.Count -ne 1) { throw "应有一个 $variant ZIP，实际找到 $($packages.Count) 个" }
             $zip = [IO.Compression.ZipFile]::OpenRead($packages[0].FullName)
@@ -87,9 +89,9 @@ jobs:
           body: ${{ env.CHANGELOG }}
           files: |
             dist/RendererTestTool-*-dynamic-${{ github.ref_name }}.zip
-            dist/RendererTestTool-*-dynamic-upx-${{ github.ref_name }}.zip
             dist/RendererTestTool-*-static-${{ github.ref_name }}.zip
-            dist/RendererTestTool-*-static-upx-${{ github.ref_name }}.zip
+          #   dist/RendererTestTool-*-dynamic-upx-${{ github.ref_name }}.zip
+          #   dist/RendererTestTool-*-static-upx-${{ github.ref_name }}.zip
           fail_on_unmatched_files: true
           draft: false
           prerelease: false

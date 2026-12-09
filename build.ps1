@@ -6,7 +6,8 @@ Set-Location $root
 $distDir = Join-Path $root 'dist'
 New-Item -ItemType Directory -Force -Path $distDir | Out-Null
 
-$upx = Get-Command upx -CommandType Application -ErrorAction SilentlyContinue
+# UPX 打包暂时停用
+# $upx = Get-Command upx -CommandType Application -ErrorAction SilentlyContinue
 
 function New-RendererZip([string]$exePath, [string]$zipPath) {
     Compress-Archive -LiteralPath $exePath -DestinationPath $zipPath -Force
@@ -56,6 +57,7 @@ try {
         $package = "RendererTestTool-$arch-$($cfg.Name)"
         New-RendererZip $exe (Join-Path $distDir "$package-$version.zip")
 
+        <#
         $upxZip = Join-Path $distDir "$package-upx-$version.zip"
         # An optional package from a previous build must not pass release validation.
         if (Test-Path -LiteralPath $upxZip -PathType Leaf) {
@@ -80,6 +82,7 @@ try {
         } finally {
             Remove-Item -LiteralPath $packedExe -ErrorAction SilentlyContinue
         }
+        #>
     }
 }
 finally {

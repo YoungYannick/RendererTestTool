@@ -4,6 +4,13 @@ version = "0.0.2"
 edition = "2024"
 description = "A small graphics backend test utility"
 
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = "symbols"
+panic = "unwind"
+
 [target.'cfg(windows)'.dependencies]
 ash = { version = "0.38", default-features = false, features = ["std", "debug"] }
 libloading = "0.8"
