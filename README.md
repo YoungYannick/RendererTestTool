@@ -20,7 +20,7 @@ Direct3D 9/10/11/12 各用对应的系统运行库，优先使用硬件；OpenGL
 | `--smoke-test <后端>`         | 在隐藏窗口绘制三角形，调整尺寸后绘制高细节 `Globe map3` 并切换 VSync。开始时显示后端，通过时输出 `PASS` 和耗时，失败时向标准错误输出 `FAIL` 和原因 |
 
 ```powershell
-# 打包版
+# 打包版：解压 ZIP 后，在解压目录运行
 .\RendererTestTool.exe --help
 .\RendererTestTool.exe --v
 .\RendererTestTool.exe --render d3d11
@@ -48,7 +48,7 @@ cargo test --release measure_launcher_discovery -- --ignored --nocapture # 单�
 cargo test --release -- --include-ignored --nocapture # 对本机可用后端做完整场景测试，需图形驱动
 ```
 
-x64 打包产物：`RendererTestTool-x64-dynamic.exe` 需安装 VC++ 运行库，`RendererTestTool-x64-static.exe` 免装。检测到 UPX 时，两者各额外生成一份 `-upx.exe` 压缩版
+`dynamic` 版需要安装 VC++ 运行库，`static` 版免装。检测到 UPX 时，两者各额外生成一份 `-upx-<版本号>.zip`。每个 ZIP 的根目录都只有一个 `RendererTestTool.exe`
 
 
 ## 结构

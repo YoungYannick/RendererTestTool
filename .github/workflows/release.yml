@@ -42,13 +42,19 @@ jobs:
           APP_VERSION: ${{ github.ref_name }}
         run: powershell -ExecutionPolicy Bypass -File .\build.ps1
 
-      - name: 校验四个产物
+      - name: 校验四个 ZIP 及包内程序名
         shell: pwsh
         run: |
-          $suffixes = @('-dynamic.exe', '-dynamic-upx.exe', '-static.exe', '-static-upx.exe')
-          foreach ($suffix in $suffixes) {
-            if (-not (Get-ChildItem -Path 'dist' -Filter "*$suffix" -File)) {
-              throw "缺少产物：*$suffix"
+          foreach ($variant in 'dynamic', 'dynamic-upx', 'static', 'static-upx') {
+            $packages = @(Get-ChildItem -LiteralPath dist -Filter "RendererTestTool-*-$variant-$env:TAG.zip" -File)
+            if ($packages.Count -ne 1) { throw "应有一个 $variant ZIP，实际找到 $($packages.Count) 个" }
+            $zip = [IO.Compression.ZipFile]::OpenRead($packages[0].FullName)
+            try {
+              if ($zip.Entries.Count -ne 1 -or $zip.Entries[0].FullName -cne 'RendererTestTool.exe' -or $zip.Entries[0].Length -eq 0) {
+                throw "$($packages[0].Name) 根目录应仅包含 RendererTestTool.exe，且文件不能为空"
+              }
+            } finally {
+              $zip.Dispose()
             }
           }
 
@@ -79,7 +85,11 @@ jobs:
           tag_name: ${{ github.ref_name }}
           name: ${{ github.ref_name }}
           body: ${{ env.CHANGELOG }}
-          files: dist/*.exe
+          files: |
+            dist/RendererTestTool-*-dynamic-${{ github.ref_name }}.zip
+            dist/RendererTestTool-*-dynamic-upx-${{ github.ref_name }}.zip
+            dist/RendererTestTool-*-static-${{ github.ref_name }}.zip
+            dist/RendererTestTool-*-static-upx-${{ github.ref_name }}.zip
           fail_on_unmatched_files: true
           draft: false
           prerelease: false

@@ -6,7 +6,12 @@ Set-Location $root
 $distDir = Join-Path $root 'dist'
 New-Item -ItemType Directory -Force -Path $distDir | Out-Null
 
-$upx = Get-Command upx -ErrorAction SilentlyContinue
+$upx = Get-Command upx -CommandType Application -ErrorAction SilentlyContinue
+
+function New-RendererZip([string]$exePath, [string]$zipPath) {
+    Compress-Archive -LiteralPath $exePath -DestinationPath $zipPath -Force
+    Write-Host "    输出 $zipPath" -ForegroundColor Green
+}
 
 $hostTriple = ''
 $hostMatch = & rustc -vV 2>$null | Select-String '^host:\s*(\S+)' | Select-Object -First 1
@@ -44,21 +49,36 @@ try {
         $exe = Join-Path $targetDir 'release\RendererTestTool.exe'
         if (-not (Test-Path $exe)) { throw "未找到产物：$exe" }
 
-        $dest = Join-Path $distDir "RendererTestTool-$arch-$($cfg.Name).exe"
-        Copy-Item $exe $dest -Force
-        Write-Host "    输出 $dest" -ForegroundColor Green
+        $version = [Diagnostics.FileVersionInfo]::GetVersionInfo($exe).ProductVersion
+        if ([string]::IsNullOrWhiteSpace($version) -or $version.IndexOfAny([IO.Path]::GetInvalidFileNameChars()) -ge 0) {
+            throw "无法用 exe 产品版本生成 ZIP 文件名：'$version'"
+        }
+        $package = "RendererTestTool-$arch-$($cfg.Name)"
+        New-RendererZip $exe (Join-Path $distDir "$package-$version.zip")
 
-        if ($upx) {
-            $upxDest = Join-Path $distDir "RendererTestTool-$arch-$($cfg.Name)-upx.exe"
-            Copy-Item $dest $upxDest -Force
-            Write-Host "    upx 压缩 -> $upxDest" -ForegroundColor Yellow
-            & $upx.Source --best --force $upxDest
-            if ($LASTEXITCODE -ne 0) {
-                Write-Warning "upx 压缩失败，删除压缩副本：$upxDest"
-                Remove-Item $upxDest -ErrorAction SilentlyContinue
-            }
-        } else {
+        $upxZip = Join-Path $distDir "$package-upx-$version.zip"
+        # An optional package from a previous build must not pass release validation.
+        if (Test-Path -LiteralPath $upxZip -PathType Leaf) {
+            Remove-Item -LiteralPath $upxZip
+        }
+        if (-not $upx) {
             Write-Host "    未检测到 upx，跳过压缩" -ForegroundColor DarkYellow
+            continue
+        }
+
+        $upxDir = Join-Path $targetDir 'upx'
+        New-Item -ItemType Directory -Force -Path $upxDir | Out-Null
+        $packedExe = Join-Path $upxDir 'RendererTestTool.exe'
+        Copy-Item -LiteralPath $exe -Destination $packedExe -Force
+        try {
+            & $upx.Source --best --force $packedExe
+            if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $packedExe -PathType Leaf)) {
+                Write-Warning "UPX 未生成可打包的程序，跳过 $upxZip"
+                continue
+            }
+            New-RendererZip $packedExe $upxZip
+        } finally {
+            Remove-Item -LiteralPath $packedExe -ErrorAction SilentlyContinue
         }
     }
 }
