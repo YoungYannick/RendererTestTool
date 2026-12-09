@@ -1,0 +1,139 @@
+[language]
+id = 3
+name = "English"
+aliases = ["en"]
+fallback = true
+
+[launcher]
+title = "Renderer Test Tool"
+backend = "&Graphics backend"
+refresh = "&Refresh"
+width = "&Width"
+height = "&Height"
+vsync = "&VSync"
+topmost = "Always on &top"
+launch = "&Launch render"
+language = "L&anguage"
+scanning = "Checking backends…"
+none = "No available backends"
+available = "Available backends: {count}"
+opened = "Render window opened"
+choose = "Select an available graphics backend"
+width_range = "Width must be an integer from {min} to {max}"
+height_range = "Height must be an integer from {min} to {max}"
+launch_error = "Could not launch the renderer: {error}"
+scan_error = "Could not start backend detection: {error}"
+
+[backend]
+software = "Software"
+
+[render]
+title = "Render test: {backend}"
+fps = "{fps} FPS"
+size = "Window size: {width} × {height}"
+speed = "Speed: {value}"
+expand = "Settings"
+collapse = "Hide panel"
+reset = "Reset"
+vsync_on = "VSync: on"
+vsync_off = "VSync: off"
+vsync_driver = "VSync: driver controlled"
+spin_on = "Auto-rotate: on"
+spin_off = "Auto-rotate: off"
+reverse_on = "Reverse: on"
+reverse_off = "Reverse: off"
+
+[shape]
+triangle = "Triangle"
+square = "Square"
+pentagon = "Pentagon"
+hexagon = "Hexagon"
+star = "Star"
+tetrahedron = "Tetrahedron"
+cube = "Cube"
+octahedron = "Octahedron"
+dodecahedron = "Dodecahedron"
+icosahedron = "Icosahedron"
+geodesic1 = "Geodesic 1"
+geodesic2 = "Geodesic 2"
+globe1 = "Globe map 1"
+globe2 = "Globe map 2"
+globe3 = "Globe map 3"
+
+[cli]
+help = """RendererTestTool {version} — Windows graphics backend tester
+Detect available graphics backends, view a live scene, or verify rendering in a hidden window.
+
+Usage: RendererTestTool.exe [--lang <language>] [command]
+  (no command)             Open the graphical launcher
+  --lang <language>        Terminal and GUI language: {languages}. The default, auto, follows the Windows display language
+  --help, -h               Show this help
+  --version, --v, -V, -v   Print the program version
+  --list-backends          List available backends, one per line
+  --render <backend>       Open an interactive render window (options below)
+  --smoke-test <backend>   Test drawing, resizing and VSync in a hidden window; print PASS or FAIL
+
+Backends: {backends} (gl is an alias for opengl)
+
+--render options (also accept --option=value):
+  --width <integer>    Window width, 400–7680; default: {width}
+  --height <integer>   Window height, 300–4320; default: {height}
+  --vsync <0|1>        Vertical sync: 0 off (default), 1 on
+
+Examples:
+  RendererTestTool.exe --lang en
+  RendererTestTool.exe --render d3d11 --lang en --width 1280 --height 720 --vsync 1
+  RendererTestTool.exe --smoke-test d3d12 --lang en
+
+Exit codes: 0 success, 1 runtime failure, 2 invalid arguments"""
+lang_missing = "--lang requires a language. Choices: {languages}"
+lang_invalid = "Unsupported language for --lang: {value}. Choices: {languages}"
+extra = "{mode} does not accept extra arguments: {arg}"
+backend_missing = "{mode} requires a backend. Available choices: {backends}"
+backend_invalid = "Unsupported backend for {mode}: {name}. Available choices: {backends}"
+option_unknown = "Unknown --render option: {arg}"
+duplicate = "{name} was specified more than once"
+value_missing = "{name} requires an integer from {min} to {max}"
+value_invalid = "Invalid value {value} for {name}; expected an integer from {min} to {max}"
+unknown = "Unknown command: {cmd}"
+usage_error = "Argument error: {error}\nRun RendererTestTool.exe --help --lang {lang} for usage"
+detect_error = "{backend} detection failed: {error}"
+smoke_start = "Testing {id} ({backend}, hidden window)…"
+smoke_fail = "FAIL {id}: {error}"
+smoke_pass = "PASS {id}: drawing, resizing and VSync tests passed ({ms} ms)"
+render_start = "Starting {backend}: {width} × {height}, VSync {vsync}"
+render_failed = "{backend} rendering failed: {error}"
+on = "on"
+off = "off"
+windows_only = "Renderer Test Tool runs on Windows only"
+
+[error]
+icon = "Invalid embedded application icon"
+map_data = "Could not parse the embedded map JSON"
+window_handle = "Could not get the Win32 window handle"
+font_dc = "Could not create a device context for text"
+font_create = "Could not create the interface font"
+font_select = "Could not select the interface font into the device context"
+glyph_measure = "Could not measure the glyph for ‘{ch}’"
+glyph_bitmap = "Could not rasterize the glyph for ‘{ch}’"
+library = "Could not load system library {name}: {error}"
+no_frame = "No frame could be presented"
+d3d9_create = "Direct3DCreate9 failed"
+d3d9_device = "No Direct3D 9 hardware acceleration (HAL) device was found"
+dxgi_adapter = "No DXGI hardware adapter was found"
+dxgi_buffer = "Scene exceeds the Direct3D vertex buffer size limit"
+wgl_format = "No compatible WGL pixel format was found"
+wgl_rgba = "No double-buffered RGBA WGL pixel format was found"
+gl = "OpenGL error: 0x{code:04x}"
+software_dc = "Could not acquire the software render window's device context"
+software_size = "Invalid software framebuffer dimensions"
+software_buffer = "Software framebuffer is too large"
+software_present = "GDI could not present the software framebuffer"
+vk_formats = "No Vulkan surface formats are available"
+vk_alpha = "No Vulkan composite alpha mode is available"
+vk_device = "No Vulkan physical device was found"
+vk_swapchain = "Device does not support VK_KHR_swapchain"
+vk_graphics = "No Vulkan graphics queue was found"
+vk_present = "No Vulkan presentation queue was found"
+vk_buffer = "Vertex buffer is too large"
+vk_memory = "No host-visible memory is available for the Vulkan vertex buffer"

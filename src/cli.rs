@@ -1,4 +1,7 @@
-use crate::Backend;
+use crate::{
+    Backend,
+    i18n::{Language, text},
+};
 
 pub(super) const VERSION: &str = env!("RENDERER_TOOL_VERSION");
 const DEFAULT_WIDTH: u32 = 1024;
@@ -24,32 +27,13 @@ fn backends() -> String {
 }
 
 pub(super) fn help() -> String {
-    format!(
-        "\
-RendererTestTool {VERSION} — Windows 图形后端测试工具
-用于检测本机可用的图形 API、观察实时渲染，或在隐藏窗口中验证绘制是否成功
-
-用法：RendererTestTool.exe [命令]
-  （无参数）                打开图形启动器
-  --help, -h                显示此帮助
-  --version, --v, -V, -v    显示版本
-  --list-backends           列出本机实际可用的后端，每行一个
-  --render <后端> [选项]    打开交互式渲染窗口
-  --smoke-test <后端>       在隐藏窗口中测试绘制、调整尺寸及切换垂直同步，输出 PASS 或 FAIL
-
-后端：{}（gl 是 opengl 的别名）
-
---render 选项（也支持 --选项=值）：
-  --width <整数>     窗口宽度，400–7680，默认 {DEFAULT_WIDTH}
-  --height <整数>    窗口高度，300–4320，默认 {DEFAULT_HEIGHT}
-  --vsync <0|1>      垂直同步：0 关闭（默认），1 开启
-
-示例：
-  RendererTestTool.exe --render d3d11 --width 1280 --height 720 --vsync 1
-  RendererTestTool.exe --smoke-test d3d12
-
-退出码：0 成功，1 运行失败，2 参数错误",
-        backends()
+    text!(
+        cli.help,
+        version = VERSION,
+        languages = Language::choices(),
+        backends = backends(),
+        width = DEFAULT_WIDTH,
+        height = DEFAULT_HEIGHT
     )
 }
 
@@ -57,38 +41,102 @@ fn is_help(arg: &str) -> bool {
     matches!(arg, "--help" | "-h")
 }
 
-fn no_extra(mode: &str, args: &[String]) -> Result<(), String> {
+fn no_extra(lang: Language, mode: &str, args: &[&str]) -> Result<(), String> {
     match args.first() {
         None => Ok(()),
-        Some(arg) => Err(format!("{mode} 不接受额外参数：{arg}")),
+        Some(arg) => Err(text!(lang, cli.extra, mode = mode, arg = arg)),
     }
 }
 
-pub(super) fn parse(args: &[String]) -> Result<Command, String> {
+pub(super) fn parse(args: &[String]) -> (Language, Result<Command, String>) {
+    parse_with_default(args, Language::system())
+}
+
+fn parse_with_default(args: &[String], default: Language) -> (Language, Result<Command, String>) {
+    let mut chosen = None;
+    let mut rest = Vec::with_capacity(args.len());
+    let mut words = args.iter().map(String::as_str).peekable();
+    while let Some(word) = words.next() {
+        let value = if word == "--lang" {
+            words.next_if(|s| !s.starts_with('-'))
+        } else if let Some(value) = word.strip_prefix("--lang=") {
+            Some(value)
+        } else {
+            rest.push(word);
+            continue;
+        };
+        let lang = chosen.unwrap_or(default);
+        if chosen.is_some() {
+            return (lang, Err(text!(lang, cli.duplicate, name = "--lang")));
+        }
+        let Some(value) = value.filter(|v| !v.is_empty()) else {
+            return (
+                lang,
+                Err(text!(
+                    lang,
+                    cli.lang_missing,
+                    languages = Language::choices()
+                )),
+            );
+        };
+        let parsed = if value.eq_ignore_ascii_case("auto") {
+            default
+        } else if let Some(lang) = Language::parse(value) {
+            lang
+        } else {
+            return (
+                lang,
+                Err(text!(
+                    lang,
+                    cli.lang_invalid,
+                    value = value,
+                    languages = Language::choices()
+                )),
+            );
+        };
+        chosen = Some(parsed);
+    }
+    let lang = chosen.unwrap_or(default);
+    (lang, parse_command(lang, &rest))
+}
+
+fn parse_command(lang: Language, args: &[&str]) -> Result<Command, String> {
     let Some((mode, rest)) = args.split_first() else {
         return Ok(Command::Launcher);
     };
-    match mode.as_str() {
-        "--help" | "-h" => no_extra(mode, rest).map(|()| Command::Help),
-        "--version" | "--v" | "-V" | "-v" => no_extra(mode, rest).map(|()| Command::Version),
+    match *mode {
+        "--help" | "-h" => no_extra(lang, mode, rest).map(|()| Command::Help),
+        "--version" | "--v" | "-V" | "-v" => no_extra(lang, mode, rest).map(|()| Command::Version),
         "--list-backends" | "--render" | "--smoke-test" if matches!(rest, [s] if is_help(s)) => {
             Ok(Command::Help)
         }
-        "--list-backends" => no_extra(mode, rest).map(|()| Command::List),
+        "--list-backends" => no_extra(lang, mode, rest).map(|()| Command::List),
         "--render" | "--smoke-test" => {
-            let (name, options) = rest
-                .split_first()
-                .ok_or_else(|| format!("{mode} 缺少后端名称。可选：{}", backends()))?;
-            let backend = Backend::from_argument(name)
-                .ok_or_else(|| format!("{mode} 不支持后端 {name}。可选：{}", backends()))?;
+            let (name, options) = rest.split_first().ok_or_else(|| {
+                text!(
+                    lang,
+                    cli.backend_missing,
+                    mode = mode,
+                    backends = backends()
+                )
+            })?;
+            let backend = Backend::from_argument(name).ok_or_else(|| {
+                text!(
+                    lang,
+                    cli.backend_invalid,
+                    mode = mode,
+                    name = name,
+                    backends = backends()
+                )
+            })?;
             if matches!(options, [s] if is_help(s)) {
                 return Ok(Command::Help);
             }
-            if mode == "--smoke-test" {
-                return no_extra(mode, options).map(|()| Command::Smoke(backend));
+            if *mode == "--smoke-test" {
+                return no_extra(lang, mode, options).map(|()| Command::Smoke(backend));
             }
             let (mut width, mut height, mut vsync) = (None, None, None);
-            let mut args = options.iter().map(String::as_str);
+            let mut args = options.iter().copied();
             while let Some(arg) = args.next() {
                 let (name, inline) = arg
                     .split_once('=')
@@ -97,22 +145,31 @@ pub(super) fn parse(args: &[String]) -> Result<Command, String> {
                     "--width" => (&mut width, 400, 7680),
                     "--height" => (&mut height, 300, 4320),
                     "--vsync" => (&mut vsync, 0, 1),
-                    _ => return Err(format!("--render 不支持参数：{arg}")),
+                    _ => return Err(text!(lang, cli.option_unknown, arg = arg)),
                 };
                 if slot.is_some() {
-                    return Err(format!("{name} 重复指定"));
+                    return Err(text!(lang, cli.duplicate, name = name));
                 }
                 let value = inline
                     .or_else(|| args.next())
                     .filter(|v| !v.is_empty() && !v.starts_with("--"))
-                    .ok_or_else(|| format!("{name} 缺少值，需要 {min} 到 {max} 之间的整数"))?;
+                    .ok_or_else(|| {
+                        text!(lang, cli.value_missing, name = name, min = min, max = max)
+                    })?;
                 *slot = Some(
                     value
                         .parse::<u32>()
                         .ok()
                         .filter(|v| (min..=max).contains(v))
                         .ok_or_else(|| {
-                            format!("{name} 的值 {value} 无效，需要 {min} 到 {max} 之间的整数")
+                            text!(
+                                lang,
+                                cli.value_invalid,
+                                name = name,
+                                value = value,
+                                min = min,
+                                max = max
+                            )
                         })?,
                 );
             }
@@ -123,7 +180,7 @@ pub(super) fn parse(args: &[String]) -> Result<Command, String> {
                 vsync: vsync.unwrap_or(0) != 0,
             })
         }
-        other => Err(format!("未知命令：{other}")),
+        other => Err(text!(lang, cli.unknown, cmd = other)),
     }
 }
 
@@ -133,8 +190,7 @@ mod tests {
 
     #[test]
     fn render_keeps_defaults_and_accepts_explicit_options() {
-        let parse_args =
-            |args: &[&str]| parse(&args.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>());
+        let parse_args = |args: &[&str]| parse_command(Language::current(), args);
         assert_eq!(parse_args(&[]), Ok(Command::Launcher));
         assert_eq!(
             parse_args(&["--render", "d3d11"]),

@@ -1,8 +1,11 @@
-// Interactive shells use the executable's subsystem to decide whether to wait.
+// 交互式终端根据可执行文件的子系统决定是否等待进程结束
 #![cfg_attr(windows, windows_subsystem = "console")]
 
-#[cfg(any(windows, test))]
 mod cli;
+mod i18n;
+use i18n::text;
+#[cfg(windows)]
+mod language_windows;
 #[cfg(windows)]
 mod launcher;
 #[cfg(windows)]
@@ -21,7 +24,6 @@ mod terminal;
 #[cfg(windows)]
 mod ui_font;
 
-#[cfg(any(windows, test))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Backend {
     D3d12,
@@ -33,7 +35,6 @@ enum Backend {
     Software,
 }
 
-#[cfg(any(windows, test))]
 impl Backend {
     const ALL: [Self; 7] = [
         Self::D3d12,
@@ -52,7 +53,7 @@ impl Backend {
             Self::D3d9 => "Direct3D 9",
             Self::OpenGl => "OpenGL",
             Self::Vulkan => "Vulkan",
-            Self::Software => "Software",
+            Self::Software => text!(backend.software),
         }
     }
     fn argument(self) -> &'static str {
@@ -79,7 +80,7 @@ impl Backend {
 #[cfg(windows)]
 fn load_icon_rgba() -> (Vec<u8>, u32, u32) {
     let image = image::load_from_memory(include_bytes!("../assets/icons/icon.ico"))
-        .expect("Invalid embedded icon")
+        .expect(text!(error.icon))
         .into_rgba8();
     let (w, h) = image.dimensions();
     (image.into_raw(), w, h)
@@ -105,26 +106,34 @@ fn run(command: cli::Command) -> native::Result<()> {
                         found = true;
                     }
                     Err(e) => {
-                        let _ = writeln!(io::stderr(), "{}: {e}", api.label());
+                        let _ = writeln!(
+                            io::stderr(),
+                            "{}",
+                            text!(cli.detect_error, backend = api.label(), error = e)
+                        );
                     }
                 }
             }
             if !found {
-                return Err("没有检测到可用的图形后端".into());
+                return Err(text!(launcher.none).into());
             }
         }
         cli::Command::Smoke(api) => {
             let id = api.argument();
-            let _ = writeln!(out, "正在测试 {id}（{}，隐藏窗口）…", api.label());
+            let _ = writeln!(
+                out,
+                "{}",
+                text!(cli.smoke_start, id = id, backend = api.label())
+            );
             let _ = out.flush();
             let started = std::time::Instant::now();
             scene::sample_mesh()
                 .and_then(|mesh| native::probe(api, Some(&mesh)))
-                .map_err(|e| format!("FAIL {id}: {e}"))?;
+                .map_err(|e| text!(cli.smoke_fail, id = id, error = e))?;
             writeln!(
                 out,
-                "PASS {id}：绘制、调整尺寸和切换垂直同步测试通过（{} ms）",
-                started.elapsed().as_millis()
+                "{}",
+                text!(cli.smoke_pass, id = id, ms = started.elapsed().as_millis())
             )?;
         }
         cli::Command::Render {
@@ -135,18 +144,22 @@ fn run(command: cli::Command) -> native::Result<()> {
         } => {
             let _ = writeln!(
                 out,
-                "正在启动 {}：{width} × {height}，垂直同步{}",
-                backend.label(),
-                if vsync { "开启" } else { "关闭" }
+                "{}",
+                text!(
+                    cli.render_start,
+                    backend = backend.label(),
+                    width = width,
+                    height = height,
+                    vsync = if vsync { text!(cli.on) } else { text!(cli.off) }
+                )
             );
             renderer::run_render_window(backend, width, height, vsync)
-                .map_err(|e| format!("{} 渲染失败：{e}", backend.label()))?;
+                .map_err(|e| text!(cli.render_failed, backend = backend.label(), error = e))?;
         }
     }
     Ok(())
 }
 
-#[cfg(windows)]
 fn main() -> std::process::ExitCode {
     use std::{
         io::{self, Write},
@@ -156,16 +169,20 @@ fn main() -> std::process::ExitCode {
         .skip(1)
         .map(|s| s.to_string_lossy().into_owned())
         .collect();
-    let command = match cli::parse(&args) {
+    let (lang, parsed) = cli::parse(&args);
+    lang.activate();
+    let command = match parsed {
         Ok(command) => command,
         Err(e) => {
             let _ = writeln!(
                 io::stderr(),
-                "参数错误：{e}\n运行 RendererTestTool.exe --help 查看用法"
+                "{}",
+                text!(cli.usage_error, error = e, lang = lang.tag())
             );
             return ExitCode::from(2);
         }
     };
+    #[cfg(windows)]
     let gui_error = matches!(command, cli::Command::Launcher)
         || (matches!(command, cli::Command::Render { .. })
             && std::env::var_os(launcher::GUI_RENDER_ENV).as_deref()
@@ -180,6 +197,7 @@ fn main() -> std::process::ExitCode {
         }
         Err(e) => {
             let _ = writeln!(io::stderr(), "{e}");
+            #[cfg(windows)]
             if gui_error {
                 launcher::show_error(&e.to_string());
             }
@@ -189,9 +207,14 @@ fn main() -> std::process::ExitCode {
 }
 
 #[cfg(not(windows))]
-fn main() -> std::process::ExitCode {
-    eprintln!("Renderer Test Tool requires Windows.");
-    std::process::ExitCode::FAILURE
+fn run(command: cli::Command) -> Result<(), Box<dyn std::error::Error>> {
+    use std::io::{self, Write};
+    match command {
+        cli::Command::Help => writeln!(io::stdout(), "{}", cli::help())?,
+        cli::Command::Version => writeln!(io::stdout(), "RendererTestTool {}", cli::VERSION)?,
+        _ => return Err(text!(cli.windows_only).into()),
+    }
+    Ok(())
 }
 
 #[cfg(test)]

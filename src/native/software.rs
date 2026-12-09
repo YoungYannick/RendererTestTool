@@ -1,4 +1,5 @@
 use super::{CLEAR, Result, Surface, SurfaceSize, Vertex};
+use crate::i18n::text;
 use windows::Win32::{
     Foundation::{HWND, RECT},
     Graphics::{Dwm::DwmFlush, Gdi::*},
@@ -34,7 +35,7 @@ impl Surface for Software {
         unsafe {
             let dc = GetDC(Some(self.hwnd));
             if dc.is_invalid() {
-                return Err("Cannot acquire software window DC".into());
+                return Err(text!(error.software_dc).into());
             }
             let result = self.frame.blit(dc);
             ReleaseDC(Some(self.hwnd), dc);
@@ -59,11 +60,11 @@ struct Frame {
 impl Frame {
     fn new(w: u32, h: u32) -> Result<Self> {
         if w == 0 || h == 0 || w > i32::MAX as u32 || h > i32::MAX as u32 {
-            return Err("Invalid software framebuffer dimensions".into());
+            return Err(text!(error.software_size).into());
         }
         let len = (w as usize)
             .checked_mul(h as usize)
-            .ok_or("Software framebuffer too large")?;
+            .ok_or_else(|| text!(error.software_buffer))?;
         let mut pixels = Vec::new();
         pixels.try_reserve_exact(len)?;
         pixels.resize(len, pack(CLEAR));
@@ -104,11 +105,11 @@ impl Frame {
                 DIB_RGB_COLORS,
                 SRCCOPY,
             );
-            // An entirely clipped (e.g. hidden probe) window can copy zero scanlines.
+            // 如果窗口完全不可见（例如隐藏的探测窗口），复制的扫描行数可以为零
             if lines > 0 || (lines == 0 && GetClipBox(dc, &mut RECT::default()) == NULLREGION) {
                 Ok(())
             } else {
-                Err("GDI could not present the software framebuffer".into())
+                Err(text!(error.software_present).into())
             }
         }
     }
@@ -123,7 +124,7 @@ impl Frame {
     fn triangle(&mut self, mut v: [Vertex; 3]) {
         let w = self.size.width as usize;
         let h = self.size.height as usize;
-        // Snap to a common subpixel grid so adjacent triangles agree on shared edges.
+        // 将顶点对齐到同一套亚像素网格，使相邻三角形在公共边上的覆盖一致
         let snap = |x: f64| (x * 256.).round() / 256.;
         let mut p = v.map(|v| {
             [

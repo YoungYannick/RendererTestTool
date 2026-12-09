@@ -1,4 +1,5 @@
 use crate::{
+    i18n::{Language, text},
     native::{Result as RenderResult, Vertex},
     ui_font::UiFont,
 };
@@ -12,6 +13,7 @@ const PANEL_ROW_H: f32 = 26.0;
 const PANEL_H: f32 = 160.0;
 const CONTROL_H: f32 = 22.0;
 const CONTROL_GAP: f32 = 4.0;
+const MENU_TEXT_INSET: f32 = 5.;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(super) enum SettingsView {
@@ -54,7 +56,7 @@ pub(super) struct ShapeMenuLayout {
 
 impl ShapeMenuLayout {
     pub(super) fn new(width: f32, height: f32) -> Self {
-        const COLUMN_W: f32 = 120.;
+        const COLUMN_W: f32 = 122.;
         let bottom = panel_top(height) - CONTROL_GAP;
         let available_w = (width - 2. * PANEL_MARGIN).max(1.);
         let max_rows = (((bottom - CONTROL_GAP) / CONTROL_H) as usize).max(1);
@@ -147,6 +149,7 @@ fn add_rect(
 
 #[derive(PartialEq)]
 struct HudState {
+    lang: Language,
     width: f32,
     height: f32,
     vsync: Option<bool>,
@@ -155,7 +158,7 @@ struct HudState {
     speed: f32,
     shape: Shape,
     settings: SettingsView,
-    speed_label: String,
+    speed_input: Option<String>,
     fps: u32,
 }
 
@@ -168,6 +171,7 @@ pub(super) struct HudCache {
 
 pub(super) fn make_vertices(
     hud: &mut HudCache,
+    lang: Language,
     scale: f32,
     width: f32,
     height: f32,
@@ -179,7 +183,7 @@ pub(super) fn make_vertices(
     speed: f32,
     shape: Shape,
     settings: SettingsView,
-    speed_label: &str,
+    speed_input: Option<&str>,
     fps: f32,
 ) -> RenderResult<Vec<Vertex>> {
     let mut vertices = Vec::with_capacity(160_000);
@@ -196,11 +200,16 @@ pub(super) fn make_vertices(
         draw_polyhedron(&mut vertices, width, height, poly_rotation, &points, &edges);
     }
 
-    if hud.font.as_ref().is_none_or(|f| f.scale != scale) {
-        hud.font = Some(UiFont::new(scale)?);
+    if hud
+        .font
+        .as_ref()
+        .is_none_or(|f| f.scale != scale || f.family != lang.font())
+    {
+        hud.font = Some(UiFont::new(scale, lang.font())?);
         hud.last = None;
     }
     let state = HudState {
+        lang,
         width,
         height,
         vsync,
@@ -209,20 +218,21 @@ pub(super) fn make_vertices(
         speed,
         shape,
         settings,
-        speed_label: speed_label.to_owned(),
+        speed_input: speed_input.map(str::to_owned),
         fps: fps.round() as u32,
     };
     if hud.last.as_ref() != Some(&state) {
         hud.mesh.clear();
-        paint_hud(&mut hud.mesh, hud.font.as_ref().unwrap(), &state);
+        paint_hud(&mut hud.mesh, hud.font.as_mut().unwrap(), &state)?;
         hud.last = Some(state);
     }
     vertices.extend_from_slice(&hud.mesh);
     Ok(vertices)
 }
 
-fn paint_hud(vertices: &mut Vec<Vertex>, font: &UiFont, state: &HudState) {
+fn paint_hud(vertices: &mut Vec<Vertex>, font: &mut UiFont, state: &HudState) -> RenderResult<()> {
     let HudState {
+        lang,
         width,
         height,
         vsync,
@@ -231,7 +241,7 @@ fn paint_hud(vertices: &mut Vec<Vertex>, font: &UiFont, state: &HudState) {
         speed,
         shape,
         settings,
-        ref speed_label,
+        ref speed_input,
         fps,
     } = *state;
     let canvas = [width, height];
@@ -240,24 +250,19 @@ fn paint_hud(vertices: &mut Vec<Vertex>, font: &UiFont, state: &HudState) {
     let stroke = [0.36, 0.38, 0.40, 1.];
     let fill = [0.105, 0.11, 0.12, 1.];
     for (i, text) in [
-        format!("{fps} FPS"),
-        format!(
-            "{} \u{00d7} {}",
-            width.round() as u32,
-            height.round() as u32
+        text!(lang, render.fps, fps = fps),
+        text!(
+            lang,
+            render.size,
+            width = width.round() as u32,
+            height = height.round() as u32
         ),
     ]
     .iter()
     .enumerate()
     {
-        font.draw(
-            vertices,
-            text,
-            width - PANEL_MARGIN - font.width(text),
-            24. + i as f32 * 21.,
-            muted,
-            canvas,
-        );
+        let x = width - PANEL_MARGIN - font.width(text)?;
+        font.draw(vertices, text, x, 24. + i as f32 * 21., muted, canvas)?;
     }
     let left = panel_left(width);
     let top = panel_top(height);
@@ -278,20 +283,13 @@ fn paint_hud(vertices: &mut Vec<Vertex>, font: &UiFont, state: &HudState) {
             fill,
         );
     };
-    let button = |out: &mut Vec<Vertex>, rect: HudRect, label: &str| {
+    let button = |out: &mut Vec<Vertex>, font: &mut UiFont, rect: HudRect, label: &str| {
         box_control(out, rect);
-        font.draw(
-            out,
-            label,
-            rect.x + (rect.w - font.width(label)) * 0.5,
-            rect.y + rect.h * 0.5,
-            ink,
-            canvas,
-        );
+        let x = rect.x + (rect.w - font.width(label)?) * 0.5;
+        font.draw(out, label, x, rect.y + rect.h * 0.5, ink, canvas)
     };
     if settings == SettingsView::Hidden {
-        button(vertices, toggle, "Show settings");
-        return;
+        return button(vertices, font, toggle, text!(lang, render.expand));
     }
 
     add_rect(
@@ -318,12 +316,12 @@ fn paint_hud(vertices: &mut Vec<Vertex>, font: &UiFont, state: &HudState) {
     );
     font.draw(
         vertices,
-        shape.label(),
+        shape.label(lang),
         left + 8.,
         dropdown_y + 11.,
         ink,
         canvas,
-    );
+    )?;
     let arrow = left + PANEL_W - 13.;
     add_line(
         vertices,
@@ -349,9 +347,9 @@ fn paint_hud(vertices: &mut Vec<Vertex>, font: &UiFont, state: &HudState) {
     );
 
     let vsync_label = match vsync {
-        Some(true) => "VSync On",
-        Some(false) => "VSync Off",
-        None => "VSync Driver",
+        Some(true) => text!(lang, render.vsync_on),
+        Some(false) => text!(lang, render.vsync_off),
+        None => text!(lang, render.vsync_driver),
     };
     push_panel_toggle(
         vertices,
@@ -364,9 +362,13 @@ fn paint_hud(vertices: &mut Vec<Vertex>, font: &UiFont, state: &HudState) {
         vsync == Some(true),
         ink,
         stroke,
-    );
+    )?;
 
-    let spin_label = if spin { "Spin On" } else { "Spin Off" };
+    let spin_label = if spin {
+        text!(lang, render.spin_on)
+    } else {
+        text!(lang, render.spin_off)
+    };
     push_panel_toggle(
         vertices,
         font,
@@ -378,9 +380,13 @@ fn paint_hud(vertices: &mut Vec<Vertex>, font: &UiFont, state: &HudState) {
         spin,
         ink,
         stroke,
-    );
+    )?;
 
-    let reverse_label = if reverse { "Reverse On" } else { "Reverse Off" };
+    let reverse_label = if reverse {
+        text!(lang, render.reverse_on)
+    } else {
+        text!(lang, render.reverse_off)
+    };
     push_panel_toggle(
         vertices,
         font,
@@ -392,17 +398,20 @@ fn paint_hud(vertices: &mut Vec<Vertex>, font: &UiFont, state: &HudState) {
         reverse,
         ink,
         stroke,
-    );
+    )?;
 
     let speed_row_y = panel_row_y(top, 4);
+    let value = speed_input
+        .as_deref()
+        .map_or_else(|| format!("{speed:.2}").into(), std::borrow::Cow::Borrowed);
     font.draw(
         vertices,
-        speed_label,
+        &text!(lang, render.speed, value = value),
         left + 24.,
         speed_row_y + 9.,
         ink,
         canvas,
-    );
+    )?;
     let track_left = left + 24.0;
     let track_width = PANEL_W - 24.0;
     let ratio = ((speed - SPEED_MIN) / (SPEED_MAX - SPEED_MIN)).clamp(0.0, 1.0);
@@ -430,8 +439,8 @@ fn paint_hud(vertices: &mut Vec<Vertex>, font: &UiFont, state: &HudState) {
         ink,
     );
 
-    button(vertices, reset, "Reset");
-    button(vertices, toggle, "Hide settings");
+    button(vertices, font, reset, text!(lang, render.reset))?;
+    button(vertices, font, toggle, text!(lang, render.collapse))?;
     if settings == SettingsView::ShapeMenu {
         let menu = ShapeMenuLayout::new(width, height);
         box_control(vertices, menu.bounds);
@@ -465,19 +474,21 @@ fn paint_hud(vertices: &mut Vec<Vertex>, font: &UiFont, state: &HudState) {
             }
             font.draw(
                 vertices,
-                option.label(),
-                cell.x + 8.,
+                option.label(lang),
+                cell.x + MENU_TEXT_INSET,
                 cell.y + cell.h * 0.5,
                 ink,
                 canvas,
-            );
+            )?;
         }
     }
+    Ok(())
 }
 
 pub(crate) fn sample_mesh() -> RenderResult<Vec<Vertex>> {
     make_vertices(
         &mut HudCache::default(),
+        Language::current(),
         1.,
         640.,
         360.,
@@ -489,7 +500,7 @@ pub(crate) fn sample_mesh() -> RenderResult<Vec<Vertex>> {
         0.1,
         Shape::GlobeMap3,
         SettingsView::Expanded,
-        "Speed 0.10",
+        None,
         60.,
     )
 }
@@ -508,7 +519,7 @@ pub(super) fn panel_row_y(top: f32, index: usize) -> f32 {
 
 fn push_panel_toggle(
     vertices: &mut Vec<Vertex>,
-    font: &UiFont,
+    font: &mut UiFont,
     width: f32,
     height: f32,
     left: f32,
@@ -517,7 +528,7 @@ fn push_panel_toggle(
     checked: bool,
     ink: [f32; 4],
     stroke: [f32; 4],
-) {
+) -> RenderResult<()> {
     let cb = 16.0_f32;
     add_rect(
         vertices,
@@ -572,7 +583,7 @@ fn push_panel_toggle(
         row_y + 9.,
         ink,
         [width, height],
-    );
+    )
 }
 
 pub(super) fn speed_from_x(x: f32, track_left: f32, track_width: f32) -> f32 {
@@ -658,23 +669,23 @@ pub(super) const SHAPES: [Shape; 15] = [
 ];
 
 impl Shape {
-    fn label(self) -> &'static str {
+    fn label(self, lang: Language) -> &'static str {
         match self {
-            Shape::Triangle => "Triangle",
-            Shape::Square => "Square",
-            Shape::Pentagon => "Pentagon",
-            Shape::Hexagon => "Hexagon",
-            Shape::Star => "Star",
-            Shape::Tetrahedron => "Tetrahedron",
-            Shape::Cube => "Cube",
-            Shape::Octahedron => "Octahedron",
-            Shape::Dodecahedron => "Dodecahedron",
-            Shape::Icosahedron => "Icosahedron",
-            Shape::Geodesic1 => "Geodesic 1",
-            Shape::Geodesic2 => "Geodesic 2",
-            Shape::GlobeMap1 => "Globe map1",
-            Shape::GlobeMap2 => "Globe map2",
-            Shape::GlobeMap3 => "Globe map3",
+            Shape::Triangle => text!(lang, shape.triangle),
+            Shape::Square => text!(lang, shape.square),
+            Shape::Pentagon => text!(lang, shape.pentagon),
+            Shape::Hexagon => text!(lang, shape.hexagon),
+            Shape::Star => text!(lang, shape.star),
+            Shape::Tetrahedron => text!(lang, shape.tetrahedron),
+            Shape::Cube => text!(lang, shape.cube),
+            Shape::Octahedron => text!(lang, shape.octahedron),
+            Shape::Dodecahedron => text!(lang, shape.dodecahedron),
+            Shape::Icosahedron => text!(lang, shape.icosahedron),
+            Shape::Geodesic1 => text!(lang, shape.geodesic1),
+            Shape::Geodesic2 => text!(lang, shape.geodesic2),
+            Shape::GlobeMap1 => text!(lang, shape.globe1),
+            Shape::GlobeMap2 => text!(lang, shape.globe2),
+            Shape::GlobeMap3 => text!(lang, shape.globe3),
         }
     }
 
@@ -683,6 +694,30 @@ impl Shape {
             self,
             Shape::Triangle | Shape::Square | Shape::Pentagon | Shape::Hexagon | Shape::Star
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shape_labels_fit_the_smallest_window_at_each_scale() -> RenderResult<()> {
+        let menu = ShapeMenuLayout::new(400., 300.);
+        for scale in [1., 1.25, 1.5, 2.] {
+            for lang in Language::all() {
+                let mut font = UiFont::new(scale, lang.font())?;
+                for (i, shape) in SHAPES.iter().enumerate() {
+                    let label = shape.label(lang);
+                    let width = font.width(label)?;
+                    assert!(
+                        width <= menu.cell(i).w - 2. * MENU_TEXT_INSET,
+                        "缩放比例为 {scale} 时，“{label}”（宽 {width}）超出菜单项的文字区域"
+                    );
+                }
+            }
+        }
+        Ok(())
     }
 }
 
@@ -1033,8 +1068,7 @@ fn build_graticule() -> Vec<Vec<[f32; 2]>> {
 }
 
 fn parse_topology(bytes: &[u8]) -> Vec<Vec<[f32; 2]>> {
-    let root: serde_json::Value =
-        serde_json::from_slice(bytes).expect("invalid map-geography.json");
+    let root: serde_json::Value = serde_json::from_slice(bytes).expect(text!(error.map_data));
     let scale = &root["transform"]["scale"];
     let translate = &root["transform"]["translate"];
     let sx = scale[0].as_f64().unwrap_or(1.0);

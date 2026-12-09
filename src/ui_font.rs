@@ -1,5 +1,9 @@
-use crate::native::{Result, Vertex};
-use windows::{Win32::Graphics::Gdi::*, core::w};
+use crate::{
+    i18n::text,
+    native::{Result, Vertex},
+};
+use std::collections::{HashMap, hash_map::Entry};
+use windows::{Win32::Graphics::Gdi::*, core::HSTRING};
 
 const EM_DIP: f32 = 15.0;
 
@@ -10,7 +14,7 @@ struct FontDc {
 }
 
 impl FontDc {
-    fn new(pixel_height: i32) -> Result<Self> {
+    fn new(pixel_height: i32, family: &str) -> Result<Self> {
         unsafe {
             let mut this = Self {
                 dc: CreateCompatibleDC(None),
@@ -18,7 +22,7 @@ impl FontDc {
                 previous: HGDIOBJ::default(),
             };
             if this.dc.is_invalid() {
-                return Err("Could not create the font device context".into());
+                return Err(text!(error.font_dc).into());
             }
             this.font = CreateFontW(
                 -pixel_height,
@@ -34,14 +38,14 @@ impl FontDc {
                 CLIP_DEFAULT_PRECIS,
                 ANTIALIASED_QUALITY,
                 DEFAULT_PITCH.0 as u32,
-                w!("Segoe UI"),
+                &HSTRING::from(family),
             );
             if this.font.is_invalid() {
-                return Err("Could not create Segoe UI".into());
+                return Err(text!(error.font_create).into());
             }
             this.previous = SelectObject(this.dc, this.font.into());
             if this.previous.is_invalid() {
-                return Err("Could not select Segoe UI".into());
+                return Err(text!(error.font_select).into());
             }
             Ok(this)
         }
@@ -64,6 +68,7 @@ impl Drop for FontDc {
     }
 }
 
+#[cfg_attr(test, derive(PartialEq))]
 struct Span {
     x: i32,
     y: i32,
@@ -97,7 +102,7 @@ impl Glyph {
             )
         };
         if size == GDI_ERROR as u32 {
-            return Err(format!("Cannot measure Segoe UI glyph {ch:?}").into());
+            return Err(text!(error.glyph_measure, ch = ch).into());
         }
         let mut glyph = Self {
             advance: i32::from(metrics.gmCellIncX),
@@ -119,7 +124,7 @@ impl Glyph {
             )
         };
         if read == GDI_ERROR as u32 {
-            return Err(format!("Cannot rasterize Segoe UI glyph {ch:?}").into());
+            return Err(text!(error.glyph_bitmap, ch = ch).into());
         }
         let width = metrics.gmBlackBoxX as usize;
         let stride = width.next_multiple_of(4);
@@ -128,8 +133,8 @@ impl Glyph {
         }
         let mut previous: Vec<usize> = vec![];
         let mut current = vec![];
-        // Windows supplies top-down, DWORD-aligned rows with coverage from 0 to 64.
-        // Merge equal spans on adjacent rows; all six APIs already blend vertex alpha.
+        // Windows 按从上到下的顺序返回位图，每行按四字节对齐，覆盖度为 0 到 64
+        // 将相邻行中相同的色段合并；渲染后端会按顶点透明度混合颜色
         for (y, row) in bitmap
             .chunks_exact(stride)
             .take(metrics.gmBlackBoxY as usize)
@@ -176,53 +181,56 @@ impl Glyph {
 
 pub(crate) struct UiFont {
     pub scale: f32,
+    pub family: &'static str,
     baseline_from_center: i32,
-    glyphs: Vec<Glyph>,
+    face: FontDc,
+    glyphs: HashMap<char, Glyph>,
 }
 
 impl UiFont {
-    pub fn new(scale: f32) -> Result<Self> {
-        let face = FontDc::new((EM_DIP * scale).round().max(1.0) as i32)?;
+    pub fn new(scale: f32, family: &'static str) -> Result<Self> {
+        let face = FontDc::new((EM_DIP * scale).round().max(1.0) as i32, family)?;
         let mut metrics = TEXTMETRICW::default();
         unsafe {
             GetTextMetricsW(face.dc, &mut metrics).ok()?;
         }
-        let chars = (' '..='~').chain(['\u{00d7}']);
-        let glyphs = chars
-            .map(|c| Glyph::read(face.dc, c))
-            .collect::<Result<_>>()?;
         Ok(Self {
             scale,
+            family,
             baseline_from_center: metrics.tmAscent - metrics.tmHeight / 2,
-            glyphs,
+            face,
+            glyphs: HashMap::new(),
         })
     }
-    fn glyph(&self, c: char) -> &Glyph {
-        let i = match c {
-            ' '..='~' => c as usize - 32,
-            '\u{00d7}' => 95,
-            _ => b'?' as usize - 32,
-        };
-        &self.glyphs[i]
+    fn glyph(&mut self, c: char) -> Result<&Glyph> {
+        // 按界面实际用到的字符缓存字形；测量和绘制共用同一份位图和字宽
+        Ok(match self.glyphs.entry(c) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => entry.insert(Glyph::read(self.face.dc, c)?),
+        })
     }
-    pub fn width(&self, text: &str) -> f32 {
-        text.chars().map(|c| self.glyph(c).advance).sum::<i32>() as f32 / self.scale
+    pub fn width(&mut self, text: &str) -> Result<f32> {
+        let mut width = 0;
+        for c in text.chars() {
+            width += self.glyph(c)?.advance;
+        }
+        Ok(width as f32 / self.scale)
     }
     pub fn draw(
-        &self,
+        &mut self,
         out: &mut Vec<Vertex>,
         text: &str,
         x: f32,
         center_y: f32,
         color: [f32; 4],
         canvas: [f32; 2],
-    ) {
+    ) -> Result<()> {
         let mut pen = (x * self.scale).round() as i32;
         let baseline = (center_y * self.scale).round() as i32 + self.baseline_from_center;
         let sx = 2.0 / (canvas[0] * self.scale);
         let sy = 2.0 / (canvas[1] * self.scale);
         for c in text.chars() {
-            let glyph = self.glyph(c);
+            let glyph = self.glyph(c)?;
             for s in &glyph.spans {
                 let left = (pen + s.x) as f32 * sx - 1.;
                 let right = (pen + s.x + s.width) as f32 * sx - 1.;
@@ -247,6 +255,7 @@ impl UiFont {
             }
             pen += glyph.advance;
         }
+        Ok(())
     }
 }
 
@@ -255,20 +264,24 @@ mod tests {
     use super::*;
     #[test]
     fn system_text_is_proportional_antialiased_and_dpi_aware() {
-        let base = UiFont::new(1.).unwrap();
+        let family = crate::i18n::Language::parse("zh").unwrap().font();
+        let base = UiFont::new(1., family).unwrap().width("重置").unwrap();
         for scale in [1., 1.25, 1.5, 2.] {
-            let font = UiFont::new(scale).unwrap();
-            assert!(font.width("WWW") > font.width("iii") * 1.8);
-            assert!((font.width("Reset") - base.width("Reset")).abs() < 3.);
+            let mut font = UiFont::new(scale, family).unwrap();
+            assert!(font.width("WWW").unwrap() > font.width("iii").unwrap() * 1.8);
+            assert!((font.width("重置").unwrap() - base).abs() < 3.);
+            assert!(font.glyphs[&'重'].spans != font.glyphs[&'置'].spans);
             assert!(
-                font.glyph('S')
+                font.glyph('帧')
+                    .unwrap()
                     .spans
                     .iter()
                     .any(|s| (1..64).contains(&s.coverage))
             );
-            assert!(font.glyph(' ').spans.is_empty());
+            assert!(font.glyph(' ').unwrap().spans.is_empty());
             let mut vertices = vec![];
-            font.draw(&mut vertices, "60 FPS", 8., 14., [1.; 4], [320., 180.]);
+            font.draw(&mut vertices, "帧率：60", 8., 14., [1.; 4], [320., 180.])
+                .unwrap();
             assert!(!vertices.is_empty());
             assert!(vertices.iter().all(|v| (0. ..=1.).contains(&v.color[3])));
         }

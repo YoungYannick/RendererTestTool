@@ -10,13 +10,13 @@ fn run(args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_RendererTestTool"))
         .args(args)
         .output()
-        .expect("start RendererTestTool")
+        .expect("无法启动 RendererTestTool")
 }
 
 #[test]
 fn interactive_cmd_waits_for_output_and_receives_the_exit_code() {
     let exe = Path::new(env!("CARGO_BIN_EXE_RendererTestTool"));
-    // Feed CMD one line per command: /c and batch files can wait even for a GUI exe.
+    // 逐行向交互式 CMD 输入命令；使用 /c 或批处理文件时，即使是图形程序也可能被等待。
     let mut cmd = Command::new("cmd.exe")
         .args(["/d", "/q", "/e:on"])
         .current_dir(exe.parent().unwrap())
@@ -42,7 +42,7 @@ fn interactive_cmd_waits_for_output_and_receives_the_exit_code() {
 
 #[test]
 fn help_and_version_are_available_without_a_render_window() {
-    let help = run(&["--help"]);
+    let help = run(&["--help", "--lang=zh"]);
     assert!(help.status.success() && help.stderr.is_empty());
     let text = std::str::from_utf8(&help.stdout).unwrap();
     for word in [
@@ -52,6 +52,7 @@ fn help_and_version_are_available_without_a_render_window() {
         "--width",
         "--height",
         "--vsync",
+        "--lang",
         "--version",
         "--v",
         "d3d12",
@@ -59,9 +60,9 @@ fn help_and_version_are_available_without_a_render_window() {
         "software",
         "图形",
     ] {
-        assert!(text.contains(word), "missing from help: {word}");
+        assert!(text.contains(word), "帮助中缺少：{word}");
     }
-    let nested = run(&["--render", "--help"]);
+    let nested = run(&["--render", "--help", "--lang=zh"]);
     assert!(nested.status.success());
     assert_eq!(nested.stdout, help.stdout);
     for alias in ["--version", "--v", "-v", "-V"] {
@@ -89,7 +90,9 @@ fn invalid_arguments_explain_the_problem_on_stderr() {
         (&["--list-backends", "extra"], "extra"),
         (&["--version", "extra"], "extra"),
     ] {
-        let output = run(args);
+        let mut localized = vec!["--lang=zh"];
+        localized.extend_from_slice(args);
+        let output = run(&localized);
         assert_eq!(output.status.code(), Some(2), "{args:?}");
         let error = std::str::from_utf8(&output.stderr).unwrap();
         assert!(
@@ -101,20 +104,76 @@ fn invalid_arguments_explain_the_problem_on_stderr() {
 
 #[test]
 fn software_draws_and_resizes_without_a_graphics_device() {
-    let output = run(&["--smoke-test", "software"]);
+    let output = run(&["--smoke-test", "software", "--lang", "zh-TW"]);
     assert!(
         output.status.success(),
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
     let text = std::str::from_utf8(&output.stdout).unwrap();
-    assert!(text.lines().next().unwrap().contains("software"));
-    assert!(text.lines().last().unwrap().starts_with("PASS software"));
+    assert!(text.starts_with("正在測試 software（軟體算繪"), "{text}");
+    assert!(
+        text.lines()
+            .last()
+            .unwrap()
+            .starts_with("PASS software：繪製"),
+        "{text}"
+    );
     assert!(output.stderr.is_empty());
 }
 
 #[test]
-#[ignore = "also exercises the installed graphics drivers"]
+fn global_language_controls_help_errors_and_smoke_results() {
+    let english = run(&["--help", "--lang", "en"]);
+    let help = std::str::from_utf8(&english.stdout).unwrap();
+    assert!(english.status.success() && help.contains("Usage:") && help.contains("--lang"));
+    assert_eq!(
+        run(&["--lang=EN-us", "--render", "--help"]).stdout,
+        english.stdout
+    );
+    let zh_help = run(&["--help", "--lang=zh-CN"]).stdout;
+    let tw = run(&["--lang", "zh-TW", "--help"]);
+    let tw_help = std::str::from_utf8(&tw.stdout).unwrap();
+    assert!(tw.status.success() && tw.stderr.is_empty());
+    assert!(tw_help.contains("Windows 圖形後端測試工具") && tw_help.contains("範例："));
+    assert_ne!(tw.stdout, zh_help);
+    assert_eq!(run(&["-h", "--lang=zh-Hant-HK"]).stdout, tw.stdout);
+    assert_eq!(run(&["-h", "--lang=zh-SG"]).stdout, zh_help);
+    let default_help = run(&["--help"]).stdout;
+    assert_eq!(run(&["--lang=auto", "-h"]).stdout, default_help);
+    assert_eq!(run(&["-v", "--lang=en"]).stdout, run(&["-v"]).stdout);
+    for (args, expected) in [
+        (
+            &["--render", "software", "--width=8", "--lang", "en"][..],
+            "Invalid value 8",
+        ),
+        (&["--oops", "--lang=en"], "Unknown command"),
+        (&["--oops", "--lang=zh-MO"], "參數錯誤：未知的命令：--oops"),
+        (&["--lang=en", "--lang=zh"], "more than once"),
+        (&["--help", "--lang"], "--lang"),
+        (&["--lang=not@locale", "--help"], "not@locale"),
+    ] {
+        let out = run(args);
+        let error = std::str::from_utf8(&out.stderr).unwrap();
+        assert_eq!(out.status.code(), Some(2), "{args:?}");
+        assert!(out.stdout.is_empty() && error.contains(expected), "{error}");
+    }
+    let out = run(&["--smoke-test", "software", "--lang", "en-US"]);
+    let result = std::str::from_utf8(&out.stdout).unwrap();
+    assert!(out.status.success() && out.stderr.is_empty(), "{result}");
+    assert!(result.starts_with("Testing software (Software"), "{result}");
+    assert!(
+        result
+            .lines()
+            .last()
+            .unwrap()
+            .starts_with("PASS software: drawing"),
+        "{result}"
+    );
+}
+
+#[test]
+#[ignore = "需要实际运行本机安装的显卡驱动"]
 fn exercise_every_detected_backend() {
     let list = run(&["--list-backends"]);
     assert!(list.status.success());
@@ -131,6 +190,6 @@ fn exercise_every_detected_backend() {
             "{api}: {}",
             String::from_utf8_lossy(&result.stderr)
         );
-        println!("{api}: drew scene, resized, toggled VSync");
+        println!("{api}：已绘制场景、调整窗口尺寸并切换垂直同步");
     }
 }

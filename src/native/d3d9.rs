@@ -1,4 +1,5 @@
 use super::{Result, Surface, SurfaceSize, Vertex, system_dll};
+use crate::i18n::text;
 use libloading::Library;
 use std::ptr;
 use windows::{
@@ -52,7 +53,7 @@ impl D3d9 {
             let create = dll.get::<unsafe extern "system" fn(u32) -> Option<IDirect3D9>>(
                 b"Direct3DCreate9\0",
             )?;
-            let d3d = create(D3D_SDK_VERSION).ok_or("Direct3DCreate9 failed")?;
+            let d3d = create(D3D_SDK_VERSION).ok_or_else(|| text!(error.d3d9_create))?;
             let mut last = None;
             for index in 0..d3d.GetAdapterCount() {
                 for flags in [
@@ -91,7 +92,7 @@ impl D3d9 {
             }
             Err(last
                 .map(Into::into)
-                .unwrap_or_else(|| "No Direct3D 9 HAL device".into()))
+                .unwrap_or_else(|| text!(error.d3d9_device).into()))
         }
     }
 

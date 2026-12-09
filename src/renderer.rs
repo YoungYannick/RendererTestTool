@@ -1,5 +1,7 @@
 use crate::{
-    Backend, load_icon_rgba,
+    Backend,
+    i18n::{Language, text},
+    language_windows, load_icon_rgba,
     native::{self, Surface, SurfaceSize},
     placement,
     scene::*,
@@ -10,7 +12,7 @@ use winit::{
     application::ApplicationHandler,
     dpi::{LogicalSize, PhysicalPosition},
     event::{ElementState, MouseButton, WindowEvent},
-    event_loop::{ActiveEventLoop, ControlFlow, EventLoop},
+    event_loop::{ActiveEventLoop, ControlFlow},
     keyboard::{Key, NamedKey},
     platform::windows::WindowAttributesExtWindows,
     raw_window_handle::{HasWindowHandle, RawWindowHandle},
@@ -23,7 +25,7 @@ const INITIAL_PITCH: f32 = 30.0_f32.to_radians();
 struct RenderWindowApp {
     backend: Backend,
     initial_size: (u32, u32),
-    // GPU resources (notably WGL and D3D9) must die on this thread before the HWND.
+    // 显卡资源（尤其是 WGL 和 D3D9）必须在本线程释放，且早于窗口句柄的销毁
     gpu: Option<Box<dyn Surface>>,
     hud: HudCache,
     window: Option<Window>,
@@ -95,16 +97,22 @@ impl RenderWindowApp {
         let (rgba, w, h) = load_icon_rgba();
         let window = event_loop.create_window(
             Window::default_attributes()
-                .with_title(format!("3D Render Active - {}", self.backend.label()))
+                .with_title(text!(render.title, backend = self.backend.label()))
                 .with_window_icon(Some(Icon::from_rgba(rgba, w, h)?))
-                .with_class_name("RendererTestRenderWindow")
+                .with_class_name(language_windows::RENDER_CLASS)
                 .with_min_inner_size(LogicalSize::new(400, 300))
                 .with_inner_size(LogicalSize::new(self.initial_size.0, self.initial_size.1))
                 .with_position(PhysicalPosition::new(pos.0, pos.1)),
         )?;
         let RawWindowHandle::Win32(handle) = window.window_handle()?.as_raw() else {
-            return Err("Expected a Win32 window".into());
+            return Err(text!(error.window_handle).into());
         };
+        if let Some(lang) = language_windows::launcher_language()
+            && lang != Language::current()
+        {
+            lang.activate();
+            window.set_title(&text!(render.title, backend = self.backend.label()));
+        }
         let size = window.inner_size();
         let (w, h) = (size.width.max(1), size.height.max(1));
         self.gpu = Some(native::create(
@@ -145,14 +153,11 @@ impl RenderWindowApp {
             };
             self.yaw = (self.yaw + dt * delta).rem_euclid(std::f32::consts::TAU);
         }
-        let label = match &self.speed_input {
-            Some(v) => format!("Speed {v}"),
-            None => format!("Speed {:.2}", self.speed),
-        };
         let rotation = Quat::from_axis_angle([1., 0., 0.], self.pitch)
             .multiply(Quat::from_axis_angle([0., 1., 0.], self.yaw));
         let vertices = make_vertices(
             &mut self.hud,
+            Language::current(),
             window.scale_factor() as f32,
             logical.width,
             logical.height,
@@ -164,7 +169,7 @@ impl RenderWindowApp {
             self.speed,
             self.shape,
             self.settings,
-            &label,
+            self.speed_input.as_deref(),
             self.fps,
         )?;
         let presented = gpu.draw(&vertices)?;
@@ -233,7 +238,14 @@ impl RenderWindowApp {
     }
 }
 
-impl ApplicationHandler for RenderWindowApp {
+impl ApplicationHandler<Language> for RenderWindowApp {
+    fn user_event(&mut self, _: &ActiveEventLoop, lang: Language) {
+        lang.activate();
+        if let Some(window) = &self.window {
+            window.set_title(&text!(render.title, backend = self.backend.label()));
+            window.request_redraw();
+        }
+    }
     fn resumed(&mut self, e: &ActiveEventLoop) {
         if self.window.is_none()
             && let Err(error) = self.open(e)
@@ -366,7 +378,7 @@ pub fn run_render_window(
     height: u32,
     vsync: bool,
 ) -> Result<(), String> {
-    let events = EventLoop::new().map_err(|e| e.to_string())?;
+    let events = language_windows::render_event_loop().map_err(|e| e.to_string())?;
     let mut app = RenderWindowApp::new(backend, (width, height), vsync);
     let result = events.run_app(&mut app);
     if app.assigned.is_some() {
@@ -394,11 +406,11 @@ mod tests {
         toggle(&mut app);
         assert!(app.settings == SettingsView::Expanded);
         assert!(app.drag.is_none());
-        app.click(230., 160., size); // VSync
+        app.click(230., 160., size); // 垂直同步
         assert!(app.vsync);
         reset(&mut app);
         assert_eq!(app.yaw, INITIAL_YAW);
-        app.click(230., 237., size); // speed editor
+        app.click(230., 237., size); // 转速输入框
         assert!(app.speed_input.is_some());
         toggle(&mut app);
         assert!(app.settings == SettingsView::Hidden && app.speed_input.is_none());
@@ -406,7 +418,7 @@ mod tests {
         assert!(app.vsync && app.drag.is_some());
         toggle(&mut app);
 
-        // Open at full size, then click the last shape after shrinking the window.
+        // 在原尺寸下展开菜单，缩小窗口后再点击最后一个形状
         app.click(900., 410., LogicalSize::new(1024., 576.));
         assert!(app.settings == SettingsView::ShapeMenu);
         app.click(330., 109., size);

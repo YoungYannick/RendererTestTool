@@ -1,4 +1,5 @@
 use super::{CLEAR, Result, Surface, Vertex, system_dll};
+use crate::i18n::text;
 use libloading::Library;
 use std::ffi::{c_char, c_void};
 use std::mem::offset_of;
@@ -10,8 +11,7 @@ use windows::{
     core::{BOOL, Error},
 };
 
-// Only GDI is imported at startup. Even a missing OpenGL runtime must not
-// prevent the user from testing an unrelated API.
+// 启动时只导入 GDI，未安装 OpenGL 运行库时仍可测试其他图形后端
 macro_rules! entry_points {
     ($($name:ident($($arg:ty),*) $(-> $out:ty)?),+ $(,)?) => {
         #[allow(non_snake_case)]
@@ -68,7 +68,7 @@ impl OpenGl {
             };
             let format = ChoosePixelFormat(dc.1, &desc);
             if format == 0 {
-                return Err("No compatible WGL pixel format".into());
+                return Err(text!(error.wgl_format).into());
             }
             let mut actual = PIXELFORMATDESCRIPTOR::default();
             if DescribePixelFormat(dc.1, format, size_of_val(&actual) as u32, Some(&mut actual))
@@ -76,7 +76,7 @@ impl OpenGl {
                 || !actual.dwFlags.contains(desc.dwFlags)
                 || actual.iPixelType != PFD_TYPE_RGBA
             {
-                return Err("No double-buffered RGBA WGL pixel format".into());
+                return Err(text!(error.wgl_rgba).into());
             }
             SetPixelFormat(dc.1, format, &actual)?;
             let context = (gl.wglCreateContext)(dc.1);
@@ -92,7 +92,7 @@ impl OpenGl {
             };
             (this.gl.wglMakeCurrent)(this.dc.1, context).ok()?;
             let proc = (this.gl.wglGetProcAddress)(c"wglSwapIntervalEXT".as_ptr());
-            // Some Windows ICDs report small sentinel values instead of NULL.
+            // 某些 Windows 显卡驱动用很小的整数代替空指针，表示扩展函数不可用
             if !matches!(proc as isize, -1..=3) {
                 this.interval = Some(std::mem::transmute::<*const c_void, SwapInterval>(proc));
             }
@@ -120,7 +120,7 @@ impl OpenGl {
             (self.gl.glDrawArrays)(GL_TRIANGLES, 0, vertices.len().try_into()?);
             let error = (self.gl.glGetError)();
             if error != GL_NO_ERROR {
-                return Err(format!("OpenGL error 0x{error:04x}").into());
+                return Err(text!(error.gl, code = error).into());
             }
         }
         Ok(())
@@ -167,7 +167,7 @@ mod tests {
     };
 
     #[test]
-    #[ignore = "requires a Windows graphics session"]
+    #[ignore = "需要 Windows 图形会话"]
     fn rendered_fps_contains_antialiased_text() -> Result<()> {
         let window = super::super::ProbeWindow::new()?;
         unsafe {
@@ -184,7 +184,7 @@ mod tests {
         let gpu = match OpenGl::new(window.0, 640, 360, false) {
             Ok(gpu) => gpu,
             Err(e) => {
-                eprintln!("Skipping framebuffer readback: {e}");
+                eprintln!("跳过帧缓冲区回读：{e}");
                 return Ok(());
             }
         };
@@ -213,7 +213,7 @@ mod tests {
         }
         assert!(
             shades.len() >= 12,
-            "FPS text must have fractional coverage: {shades:?}"
+            "帧率文字的边缘应有抗锯齿产生的过渡色：{shades:?}"
         );
         crate::preview::save("render.png", &img);
         Ok(())

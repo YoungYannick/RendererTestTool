@@ -1,4 +1,5 @@
 use super::Result;
+use crate::i18n::text;
 use windows::Win32::{
     Foundation::HWND,
     Graphics::{Dxgi::Common::*, Dxgi::*},
@@ -26,7 +27,7 @@ pub(super) fn hardware_device<T>(mut create: impl FnMut(&IDXGIAdapter1) -> Resul
                 Err(e) => last = Some(e),
             }
         }
-        Err(last.unwrap_or_else(|| "No hardware DXGI adapter".into()))
+        Err(last.unwrap_or_else(|| text!(error.dxgi_adapter).into()))
     }
 }
 
@@ -56,5 +57,5 @@ pub(super) fn capacity(bytes: usize) -> Result<u32> {
         .max(4096)
         .checked_next_power_of_two()
         .and_then(|n| n.try_into().ok())
-        .ok_or_else(|| "Scene exceeds Direct3D vertex buffer size limit".into())
+        .ok_or_else(|| text!(error.dxgi_buffer).into())
 }

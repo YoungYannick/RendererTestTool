@@ -56,7 +56,7 @@ fn interpolated_colors_survive_the_gdi_blit() {
         let _ = DeleteObject(bitmap.into());
         let _ = DeleteDC(dc);
         drawn.unwrap();
-        // GetPixel returns COLORREF (0x00BBGGRR), not a BGRA framebuffer word.
+        // GetPixel 返回的 COLORREF 按 0x00BBGGRR 排列，与帧缓冲区的 BGRA 格式不同。
         assert_eq!(colors, [0x0020_20bf, 0x009f_2040, 0x0012_1212]);
     }
 }
@@ -69,6 +69,7 @@ fn third_globe_draws_distinct_detail_in_the_cpu_frame() {
     let mesh = |shape| {
         make_vertices(
             &mut HudCache::default(),
+            crate::i18n::Language::current(),
             1.,
             w as f32,
             h as f32,
@@ -80,7 +81,7 @@ fn third_globe_draws_distinct_detail_in_the_cpu_frame() {
             0.1,
             shape,
             SettingsView::Expanded,
-            "Speed 0.10",
+            None,
             60.,
         )
         .unwrap()
@@ -98,24 +99,35 @@ fn third_globe_draws_distinct_detail_in_the_cpu_frame() {
             changed += usize::from(previous[index] != frame.pixels[index]);
         }
     }
-    assert!(
-        changed > 100,
-        "no distinct map3 outlines in the globe region"
-    );
+    assert!(changed > 100, "地球区域未呈现第三张地图特有的轮廓");
     save_frame("software-map3.png", &frame);
 }
 
 #[test]
 fn small_window_draws_each_shape_label_in_its_clickable_area() {
+    use crate::i18n::Language;
+    let zh = Language::parse("zh-CN").unwrap();
+    let tw = Language::parse("zh-TW").unwrap();
+    let en = Language::parse("en-US").unwrap();
     let (w, h) = (400, 300);
+    let menu = ShapeMenuLayout::new(w as f32, h as f32);
     let mut frame = Frame::new(w, h).unwrap();
     let mut hud = HudCache::default();
-    for (settings, preview) in [
-        (SettingsView::Hidden, "settings-hidden.png"),
-        (SettingsView::ShapeMenu, "settings-shapes.png"),
+    let mut first_menu = None;
+    for (lang, settings, preview) in [
+        (zh, SettingsView::Hidden, Some("settings-hidden.png")),
+        (zh, SettingsView::ShapeMenu, Some("settings-shapes.png")),
+        (en, SettingsView::ShapeMenu, Some("settings-shapes-en.png")),
+        (
+            tw,
+            SettingsView::ShapeMenu,
+            Some("settings-shapes-zh-TW.png"),
+        ),
+        (zh, SettingsView::ShapeMenu, None),
     ] {
         let vertices = make_vertices(
             &mut hud,
+            lang,
             1.,
             w as f32,
             h as f32,
@@ -127,34 +139,46 @@ fn small_window_draws_each_shape_label_in_its_clickable_area() {
             0.1,
             Shape::Icosahedron,
             settings,
-            "Speed 0.10",
+            None,
             60.,
         )
         .unwrap();
         frame.rasterize(&vertices);
-        save_frame(preview, &frame);
-
-        // The reset button and the settings button have the same border when both are visible.
-        let border = |x: usize| frame.pixels[271 * w as usize + x];
-        assert_eq!(border(180) == border(284), settings != SettingsView::Hidden);
-    }
-
-    let menu = ShapeMenuLayout::new(w as f32, h as f32);
-    let mut ink = [0; SHAPES.len()];
-    for y in 0..panel_top(h as f32) as u32 {
-        for x in 0..w {
-            // Labels are brighter than the menu background, selection and dividers.
-            if frame.pixels[(y * w + x) as usize] & 0xff > 160
-                && let Some(shape) = menu.shape_at(x as f32 + 0.5, y as f32 + 0.5)
-            {
-                ink[SHAPES.iter().position(|s| *s == shape).unwrap()] += 1;
+        if let Some(name) = preview {
+            save_frame(name, &frame);
+        }
+        if settings == SettingsView::ShapeMenu {
+            if let Some(original) = &first_menu {
+                assert_eq!(
+                    &frame.pixels == original,
+                    lang == zh,
+                    "切换语言后画面未正确更新"
+                );
+            } else {
+                first_menu = Some(frame.pixels.clone());
+            }
+            let mut ink = [0; SHAPES.len()];
+            for y in 0..panel_top(h as f32) as u32 {
+                for x in 0..w {
+                    // 选项文字比菜单背景、选中项底色和分隔线都亮。
+                    if frame.pixels[(y * w + x) as usize] & 0xff > 160
+                        && let Some(shape) = menu.shape_at(x as f32 + 0.5, y as f32 + 0.5)
+                    {
+                        ink[SHAPES.iter().position(|s| *s == shape).unwrap()] += 1;
+                    }
+                }
+            }
+            for (index, pixels) in ink.into_iter().enumerate() {
+                assert!(
+                    pixels > 15,
+                    "{} 第 {index} 个形状的文字只有 {pixels} 个亮像素",
+                    lang.tag()
+                );
             }
         }
-    }
-    for (i, pixels) in ink.iter().enumerate() {
-        assert!(
-            *pixels > 15,
-            "shape {i} has only {pixels} bright label pixels"
-        );
+
+        // 设置展开时，重置按钮和收起设置按钮的边框颜色相同。
+        let border = |x: usize| frame.pixels[271 * w as usize + x];
+        assert_eq!(border(180) == border(284), settings != SettingsView::Hidden);
     }
 }

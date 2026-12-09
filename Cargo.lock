@@ -12,6 +12,7 @@ dependencies = [
  "libloading",
  "naga",
  "serde_json",
+ "toml",
  "windows",
  "winit",
  "winres",

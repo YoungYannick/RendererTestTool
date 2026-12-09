@@ -1,4 +1,4 @@
-name: Release
+name: 构建与发布
 
 on:
   push:
@@ -66,14 +66,14 @@ jobs:
           CURRENT_COMMIT=$(git rev-parse "${TAG}^{commit}")
           PREVIOUS_TAG=$(git describe --tags --abbrev=0 "${CURRENT_COMMIT}^" 2>/dev/null || true)
           if [ -n "$PREVIOUS_TAG" ]; then
-            echo "Previous tag: $PREVIOUS_TAG"
+            echo "上一个版本标签：$PREVIOUS_TAG"
             CHANGELOG=$(git log --no-merges --pretty=format:'* %s (%h)' "${PREVIOUS_TAG}..${TAG}")
           else
-            echo "No previous tag found; using full history"
+            echo "未找到上一个版本标签，使用完整提交历史"
             CHANGELOG=$(git log --no-merges --pretty=format:'* %s (%h)' "$TAG")
           fi
           if [ -z "$CHANGELOG" ]; then
-            CHANGELOG="* No new commits since ${PREVIOUS_TAG:-repository start}"
+            CHANGELOG="* 自${PREVIOUS_TAG:-仓库创建}以来没有新提交"
           fi
           {
             echo 'CHANGELOG<<EOF'
@@ -81,7 +81,7 @@ jobs:
             echo 'EOF'
           } >> "$GITHUB_ENV"
 
-      - name: 发布 Release
+      - name: 发布新版本
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ github.ref_name }}

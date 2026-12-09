@@ -7,7 +7,7 @@ mod opengl;
 mod software;
 mod vulkan;
 
-use crate::Backend;
+use crate::{Backend, i18n::text};
 use libloading::Library;
 use std::{error::Error, sync::OnceLock};
 use windows::{
@@ -33,7 +33,7 @@ pub(crate) struct Vertex {
 
 pub(crate) trait Surface {
     fn configure(&mut self, width: u32, height: u32, vsync: bool) -> Result<()>;
-    /// False means a transient frame was skipped (e.g. swapchain recreation).
+    /// 返回 false 表示已跳过当前帧，例如正在重建交换链
     fn draw(&mut self, vertices: &[Vertex]) -> Result<bool>;
     fn vsync(&self) -> Option<bool>;
 }
@@ -42,7 +42,7 @@ fn system_dll(name: &str) -> Result<Library> {
     unsafe {
         libloading::os::windows::Library::load_with_flags(name, LOAD_LIBRARY_SEARCH_SYSTEM32.0)
             .map(Library::from)
-            .map_err(|e| format!("{name}: {e}").into())
+            .map_err(|e| text!(error.library, name = name, error = e).into())
     }
 }
 
@@ -146,7 +146,7 @@ pub(crate) fn probe(api: Backend, exercise_scene: Option<&[Vertex]>) -> Result<(
             }
             std::thread::sleep(std::time::Duration::from_millis(16));
         }
-        Err("No frame could be presented".into())
+        Err(text!(error.no_frame).into())
     };
     frame(&mut *gpu, &vertices)?;
     if let Some(scene) = exercise_scene {

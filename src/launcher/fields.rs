@@ -23,6 +23,54 @@ pub(super) fn attach_edits(hwnd: HWND) {
     }
 }
 
+const STATUS_FONT: PCWSTR = w!("RendererTestTool.StatusFont");
+
+pub(super) fn update_status_font(hwnd: HWND) {
+    unsafe {
+        let Ok(status) = GetDlgItem(Some(hwnd), STATUS) else {
+            return;
+        };
+        // 从普通标签取当前 DPI 的字体，把 9 磅缩至约 8 磅，保留字体、字重和字符集
+        let base = SendDlgItemMessageW(hwnd, BACKEND_LABEL, WM_GETFONT, WPARAM(0), LPARAM(0));
+        let mut face = LOGFONTW::default();
+        if GetObjectW(
+            HGDIOBJ(base.0 as _),
+            size_of::<LOGFONTW>() as i32,
+            Some((&raw mut face).cast()),
+        ) == 0
+        {
+            return;
+        }
+        face.lfHeight = (face.lfHeight as f32 * 8. / 9.).round() as i32;
+        let font = CreateFontIndirectW(&face);
+        if font.is_invalid() {
+            return;
+        }
+        let previous = GetPropW(hwnd, STATUS_FONT);
+        if SetPropW(hwnd, STATUS_FONT, Some(HANDLE(font.0))).is_err() {
+            let _ = DeleteObject(font.into());
+            return;
+        }
+        SendMessageW(
+            status,
+            WM_SETFONT,
+            Some(WPARAM(font.0 as usize)),
+            Some(LPARAM(1)),
+        );
+        if !previous.is_invalid() {
+            let _ = DeleteObject(HGDIOBJ(previous.0));
+        }
+    }
+}
+
+pub(super) fn release_status_font(hwnd: HWND) {
+    unsafe {
+        if let Ok(font) = RemovePropW(hwnd, STATUS_FONT) {
+            let _ = DeleteObject(HGDIOBJ(font.0));
+        }
+    }
+}
+
 pub(super) fn layout(hwnd: HWND) {
     unsafe {
         for id in [WIDTH, HEIGHT] {
@@ -43,13 +91,16 @@ pub(super) fn layout(hwnd: HWND) {
             GetWindowRect(GetDlgItem(Some(hwnd), id).ok()?, &mut r).ok()?;
             Some(r.bottom - r.top)
         };
-        if let (Some(target), Some(current)) = (height(REFRESH), height(API)) {
-            // The resource height sets the dropdown extent, not the closed field.
-            let item = combo(hwnd, CB_GETITEMHEIGHT, usize::MAX, 0);
+        for (id, button) in [(API, REFRESH), (LANGUAGE_PICKER, IDOK.0)] {
+            let (Some(target), Some(current)) = (height(button), height(id)) else {
+                continue;
+            };
+            // 资源中的高度控制下拉列表的展开范围；收起时的高度由选项高度决定
+            let item = combo_for(hwnd, id, CB_GETITEMHEIGHT, usize::MAX, 0);
             if item > 0 {
                 let inner = (item + (target - current) as isize).max(1);
-                combo(hwnd, CB_SETITEMHEIGHT, 0, inner);
-                combo(hwnd, CB_SETITEMHEIGHT, usize::MAX, inner);
+                combo_for(hwnd, id, CB_SETITEMHEIGHT, 0, inner);
+                combo_for(hwnd, id, CB_SETITEMHEIGHT, usize::MAX, inner);
             }
         }
     }
@@ -66,7 +117,7 @@ unsafe extern "system" fn center_edit(
     unsafe {
         match msg {
             WM_NCCALCSIZE => {
-                // Both forms of this message start with the proposed window RECT.
+                // 该消息的两种参数布局都以拟设窗口的 RECT 开头
                 let rect = lp.0 as *mut RECT;
                 let top = (*rect).top;
                 let result = DefSubclassProc(edit, msg, wp, lp);
@@ -101,7 +152,7 @@ unsafe extern "system" fn center_edit(
                         GetWindowDC(Some(edit))
                     };
                     if !dc.is_invalid() {
-                        // Paint just the added inset with the same brush as the native edit.
+                        // 用原生输入框的画刷只填充新增的内边距
                         let band = RECT {
                             left: info.rcClient.left - info.rcWindow.left,
                             top: border as i32,
@@ -132,7 +183,7 @@ unsafe extern "system" fn center_edit(
     }
 }
 
-pub(super) fn draw_api(hwnd: HWND, item: &DRAWITEMSTRUCT) {
+pub(super) fn draw_combo(hwnd: HWND, item: &DRAWITEMSTRUCT) {
     unsafe {
         let dc = item.hDC;
         let saved = SaveDC(dc);
@@ -161,10 +212,16 @@ pub(super) fn draw_api(hwnd: HWND, item: &DRAWITEMSTRUCT) {
         SetDCBrushColor(dc, bg);
         FillRect(dc, &item.rcItem, HBRUSH(GetStockObject(DC_BRUSH).0));
         let row = item.itemID as usize;
-        let len = combo(hwnd, CB_GETLBTEXTLEN, row, 0);
+        let len = combo_for(hwnd, item.CtlID as i32, CB_GETLBTEXTLEN, row, 0);
         if len > 0 {
             let mut text = vec![0u16; len as usize + 1];
-            let n = combo(hwnd, CB_GETLBTEXT, row, text.as_mut_ptr() as isize);
+            let n = combo_for(
+                hwnd,
+                item.CtlID as i32,
+                CB_GETLBTEXT,
+                row,
+                text.as_mut_ptr() as isize,
+            );
             if n > 0 {
                 let mut r = item.rcItem;
                 r.left += dialog_units(hwnd, 2, 0).right;

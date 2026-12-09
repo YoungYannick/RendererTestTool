@@ -1,8 +1,7 @@
-// Built as a launcher unit test so the fixture can drive the private dialog procedure.
+// 作为启动器的单元测试编译，以便直接调用私有的对话框回调。
 use super::*;
 
-// The fixture owns this hidden dialog. Render its client area into memory,
-// without sampling the desktop or requiring other windows to be unobstructed.
+// 将测试对话框的客户区直接绘制到内存中，无需截取桌面，也不受其他窗口遮挡的影响。
 fn render_client(hwnd: HWND) -> image::RgbImage {
     unsafe {
         let mut rect = RECT::default();
@@ -72,12 +71,28 @@ fn bounds(hwnd: HWND, id: i32) -> RECT {
     }
 }
 
+fn control_text_size(hwnd: HWND, id: i32, text: &str) -> SIZE {
+    unsafe {
+        let control = GetDlgItem(Some(hwnd), id).unwrap();
+        let dc = GetDC(Some(control));
+        let font = SendMessageW(control, WM_GETFONT, None, None);
+        let old = SelectObject(dc, HGDIOBJ(font.0 as _));
+        let mut size = SIZE::default();
+        let measured =
+            GetTextExtentPoint32W(dc, &text.encode_utf16().collect::<Vec<_>>(), &mut size);
+        SelectObject(dc, old);
+        ReleaseDC(Some(control), dc);
+        measured.ok().unwrap();
+        size
+    }
+}
+
 fn assert_centered_ink(image: &image::RgbImage, r: RECT, numeric: bool) {
     let w = r.right - r.left;
     let h = r.bottom - r.top;
     let pixel = |x, y| image.get_pixel(x as u32, y as u32).0;
     let bg = pixel(r.left + 3 * w / 4, r.top + h / 2);
-    // Ignore borders, dropdown arrow and focus outlines; measure only the glyphs.
+    // 测量字形时，排除边框、下拉箭头和焦点轮廓。
     let xs = if numeric {
         r.left + w / 4..r.right - w / 4
     } else {
@@ -103,16 +118,16 @@ fn assert_centered_ink(image: &image::RgbImage, r: RECT, numeric: bool) {
             }
         }
     }
-    assert!(count > 12, "no visible text inside {r:?}");
+    assert!(count > 12, "区域 {r:?} 内没有可见文字");
     let tolerance = (h / 8).max(3);
     assert!(
         (y_range.start + y_range.end - r.top - r.bottom).abs() <= tolerance,
-        "ink {y_range:?} is not vertically centered in {r:?}"
+        "文字范围 {y_range:?} 未在 {r:?} 内垂直居中"
     );
     if numeric {
         assert!(
             (x_range.start + x_range.end - r.left - r.right).abs() <= tolerance,
-            "ink {x_range:?} is not horizontally centered in {r:?}"
+            "文字范围 {x_range:?} 未在 {r:?} 内水平居中"
         );
     }
 }
@@ -132,8 +147,8 @@ fn offscreen_dialog_with(proc: DLGPROC) -> HWND {
             LPARAM(0),
         )
         .unwrap();
-        // Some themed controls omit the current value in WM_PRINT while hidden.
-        // Keep the fixture offscreen, out of the taskbar, and never activate it.
+        // 部分主题控件隐藏时不会响应 WM_PRINT 绘制当前值。
+        // 将窗口放在屏幕外，不激活它，也不在任务栏中显示。
         let style = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
         SetWindowLongW(
             hwnd,
@@ -156,7 +171,7 @@ fn offscreen_dialog_with(proc: DLGPROC) -> HWND {
 }
 
 #[test]
-#[ignore = "measures real graphics drivers; run on an idle desktop with --nocapture"]
+#[ignore = "测量本机显卡驱动耗时，请在桌面空闲时加上 --nocapture 运行"]
 fn measure_launcher_discovery() {
     use std::time::Instant;
     use windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
@@ -204,7 +219,7 @@ fn measure_launcher_discovery() {
                 hardware.get_or_insert(elapsed);
             }
             if enabled(REFRESH) {
-                let (at, api) = first.expect("no usable backend");
+                let (at, api) = first.expect("未发现可用的图形后端");
                 let gpu = hardware.map_or_else(|| "n/a".to_owned(), |d| d.as_millis().to_string());
                 println!(
                     "paint_ms={} first_ms={} first={api:?} gpu_ms={gpu} all_ms={} count={count}",
@@ -217,7 +232,7 @@ fn measure_launcher_discovery() {
             assert!(GetMessageW(&mut msg, None, 0, 0).0 > 0);
             assert!(
                 !(msg.hwnd == hwnd && msg.message == WM_TIMER && msg.wParam.0 == timeout),
-                "discovery timed out: active={}, first={first:?}, count={count}, refresh={}",
+                "后端检测超时：检测中={}，首个后端={first:?}，后端数={count}，可刷新={}",
                 SCAN.with_borrow(Option::is_some),
                 enabled(REFRESH)
             );
@@ -228,7 +243,7 @@ fn measure_launcher_discovery() {
 }
 
 #[test]
-fn launcher_exposes_its_window_class() {
+fn launcher_exposes_its_window_class_and_localized_captions() {
     let hwnd = offscreen_dialog();
     unsafe {
         let mut name = [0u16; 64];
@@ -244,6 +259,25 @@ fn launcher_exposes_its_window_class() {
         )
         .unwrap();
         assert!(!class.hIcon.is_invalid() && !class.hIconSm.is_invalid());
+        for (window, expected) in [
+            (hwnd, text!(launcher.title)),
+            (
+                GetDlgItem(Some(hwnd), REFRESH).unwrap(),
+                text!(launcher.refresh),
+            ),
+            (
+                GetDlgItem(Some(hwnd), IDOK.0).unwrap(),
+                text!(launcher.launch),
+            ),
+            (
+                GetDlgItem(Some(hwnd), LANGUAGE_PICKER).unwrap(),
+                Language::current().name(),
+            ),
+        ] {
+            let mut caption = [0u16; 64];
+            let n = GetWindowTextW(window, &mut caption);
+            assert_eq!(String::from_utf16_lossy(&caption[..n as usize]), expected);
+        }
         DestroyWindow(hwnd).unwrap();
         assert_eq!(
             String::from_utf16_lossy(&name[..len as usize]),
@@ -307,6 +341,24 @@ fn themed_dialog_has_centered_numeric_edits_without_spinners() {
         let mut text = [0u16; 32];
         let n = GetWindowTextW(GetDlgItem(Some(hwnd), API).unwrap(), &mut text);
         assert_eq!(String::from_utf16_lossy(&text[..n as usize]), "Direct3D 12");
+        let status = bounds(hwnd, STATUS);
+        assert!(
+            control_text_size(hwnd, STATUS, "Ag").cy
+                < control_text_size(hwnd, BACKEND_LABEL, "Ag").cy
+        );
+        for lang in Language::all() {
+            for notice in [
+                text!(lang, launcher.available, count = Backend::ALL.len()),
+                text!(lang, launcher.width_range, min = 400, max = 7680),
+                text!(lang, launcher.height_range, min = 300, max = 4320),
+            ] {
+                let size = control_text_size(hwnd, STATUS, &notice);
+                assert!(
+                    size.cx <= status.right - status.left && size.cy <= status.bottom - status.top,
+                    "状态栏无法完整显示：{notice}"
+                );
+            }
+        }
         for (dark, name) in [(false, "launcher-light.png"), (true, "launcher-dark.png")] {
             apply_theme(hwnd, dark);
             let image = render_client(hwnd);
@@ -317,6 +369,13 @@ fn themed_dialog_has_centered_numeric_edits_without_spinners() {
             let refresh = bounds(hwnd, REFRESH);
             assert!((api.top - refresh.top).abs() <= 1 && (api.bottom - refresh.bottom).abs() <= 1);
             let row = refresh.bottom - refresh.top;
+            let picker = bounds(hwnd, LANGUAGE_PICKER);
+            let launch = bounds(hwnd, IDOK.0);
+            assert!(picker.right < launch.left && (picker.top - launch.top).abs() <= 1);
+            assert_eq!(
+                combo_for(hwnd, LANGUAGE_PICKER, CB_GETCOUNT, 0, 0) as usize,
+                Language::all().len()
+            );
             assert!(combo(hwnd, CB_GETITEMHEIGHT, 0, 0) >= (row * 2 / 3) as isize);
             for id in [WIDTH, HEIGHT] {
                 let r = bounds(hwnd, id);
@@ -324,7 +383,10 @@ fn themed_dialog_has_centered_numeric_edits_without_spinners() {
                 assert_centered_ink(&image, r, true);
             }
             assert_centered_ink(&image, api, false);
-            let footer_gap = image.height() as i32 - bounds(hwnd, IDOK.0).bottom;
+            let divider = bounds(hwnd, 113);
+            assert!(picker.bottom.max(launch.bottom) < divider.top && divider.bottom < status.top);
+            assert_centered_ink(&image, status, false);
+            let footer_gap = image.height() as i32 - status.bottom;
             assert!((1..=row / 2).contains(&footer_gap));
         }
         DestroyWindow(hwnd).unwrap();

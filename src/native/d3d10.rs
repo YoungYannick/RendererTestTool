@@ -26,7 +26,7 @@ pub(super) struct D3d10 {
     target: Option<ID3D10RenderTargetView>,
     buffer: Option<ID3D10Buffer>,
     capacity: u32,
-    // D3D10 does not retain the objects bound to its pipeline.
+    // Direct3D 10 不会为绑定到渲染管线的对象保留引用
     _pipeline: (
         ID3D10VertexShader,
         ID3D10PixelShader,

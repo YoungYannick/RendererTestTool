@@ -274,7 +274,7 @@ impl D3d12 {
     fn wait(&self, value: u64) -> Result<()> {
         unsafe {
             if self.fence.GetCompletedValue() < value {
-                // A null event requests a synchronous wait, without a per-frame kernel handle.
+                // 传入空事件句柄会同步等待，无需为每一帧创建内核句柄
                 self.fence.SetEventOnCompletion(value, HANDLE::default())?;
             }
         }

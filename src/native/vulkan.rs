@@ -1,4 +1,5 @@
 use super::{CLEAR, Result, Surface, SurfaceSize, Vertex, system_dll};
+use crate::i18n::text;
 use ash::{Device, Entry, Instance, khr, vk};
 use libloading::Library;
 use std::{ffi::CStr, io::Cursor, ptr, rc::Rc};
@@ -67,8 +68,8 @@ struct Swap {
     pipeline: vk::Pipeline,
     views: Vec<vk::ImageView>,
     frames: Vec<vk::Framebuffer>,
-    // Presentation may still be waiting after a submit fence signals. Reuse
-    // these semaphores only when their swapchain image is acquired again.
+    // 提交操作完成后，呈现操作可能仍在等待信号量
+    // 只有再次取得对应的交换链图像后，才能复用它的信号量
     finished: Vec<vk::Semaphore>,
 }
 
@@ -120,7 +121,7 @@ impl Swap {
                     )
                 })
                 .or(formats.first())
-                .ok_or("No Vulkan surface formats")?;
+                .ok_or_else(|| text!(error.vk_formats))?;
             if fmt.format == vk::Format::UNDEFINED {
                 fmt.format = vk::Format::B8G8R8A8_UNORM;
             }
@@ -136,7 +137,7 @@ impl Swap {
             ]
             .into_iter()
             .find(|a| caps.supported_composite_alpha.contains(*a))
-            .ok_or("No Vulkan composite alpha mode")?;
+            .ok_or_else(|| text!(error.vk_alpha))?;
             let mut count = caps.min_image_count + 1;
             if caps.max_image_count > 0 {
                 count = count.min(caps.max_image_count);
@@ -405,7 +406,7 @@ impl Vulkan {
                     Err(e) => last = Some(e),
                 }
             }
-            Err(last.unwrap_or_else(|| "No Vulkan physical device".into()))
+            Err(last.unwrap_or_else(|| text!(error.vk_device).into()))
         }
     }
     fn on_device(
@@ -422,7 +423,7 @@ impl Vulkan {
                 .iter()
                 .any(|e| CStr::from_ptr(e.extension_name.as_ptr()) == khr::swapchain::NAME)
             {
-                return Err("Missing VK_KHR_swapchain".into());
+                return Err(text!(error.vk_swapchain).into());
             }
             let props = root
                 .instance
@@ -450,8 +451,8 @@ impl Vulkan {
                 }
             }
             let families = [
-                graphics.ok_or("No Vulkan graphics queue")?,
-                present.ok_or("No Vulkan presentation queue")?,
+                graphics.ok_or_else(|| text!(error.vk_graphics))?,
+                present.ok_or_else(|| text!(error.vk_present))?,
             ];
             let q = |i| {
                 vk::DeviceQueueCreateInfo::default()
@@ -522,7 +523,7 @@ impl Vulkan {
                 self.capacity = bytes
                     .max(4096)
                     .checked_next_power_of_two()
-                    .ok_or("Vertex buffer too large")?;
+                    .ok_or_else(|| text!(error.vk_buffer))?;
                 self.buffer = self.device.create_buffer(
                     &vk::BufferCreateInfo::default()
                         .size(self.capacity as u64)
@@ -546,7 +547,7 @@ impl Vulkan {
                         t.property_flags
                             .contains(vk::MemoryPropertyFlags::HOST_COHERENT)
                     })
-                    .ok_or("No host-visible Vulkan vertex memory")?;
+                    .ok_or_else(|| text!(error.vk_memory))?;
                 self.coherent = ty
                     .property_flags
                     .contains(vk::MemoryPropertyFlags::HOST_COHERENT);

@@ -1,4 +1,8 @@
+#[path = "build/locales.rs"]
+mod locales;
+
 fn main() {
+    locales::compile();
     println!("cargo:rerun-if-env-changed=APP_VERSION");
     println!("cargo:rerun-if-changed=assets/icons/icon.ico");
     let version_string = std::env::var("APP_VERSION")
@@ -40,7 +44,7 @@ fn main() {
         res.set("LegalCopyright", "Copyright (C) 2026 Yannick Young");
         res.set("Comments", "一个 Windows 图形后端测试工具");
 
-        res.compile().expect("无法将 icon.ico 嵌入 EXE");
+        res.compile().expect("无法编译并嵌入 Windows 程序资源");
     }
 }
 
@@ -82,7 +86,10 @@ fn compile_shaders() {
                     ))
                     .into_owned()
                 });
-                panic!("{file}: {error}: {}", message.unwrap_or_default());
+                panic!(
+                    "编译着色器 {file} 失败：{error}：{}",
+                    message.unwrap_or_default()
+                );
             }
             let blob = code.unwrap();
             fs::write(

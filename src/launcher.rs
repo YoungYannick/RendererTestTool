@@ -1,8 +1,12 @@
-use crate::{Backend, native};
+use crate::{
+    Backend,
+    i18n::{Language, text},
+    language_windows, native,
+};
 use std::{
     cell::{Cell, RefCell},
     os::windows::process::CommandExt,
-    process::Command,
+    process::{Command, Stdio},
     sync::{
         OnceLock,
         atomic::{AtomicUsize, Ordering},
@@ -29,10 +33,10 @@ use windows::{
 
 mod fields;
 
-// Only render windows started by the graphical launcher should use a modal error dialog.
+// 仅从图形启动器打开的渲染窗口使用模态错误对话框
 pub(super) const GUI_RENDER_ENV: &str = "RENDERER_TEST_TOOL_GUI_RENDER";
 
-// Control IDs from assets/windows/launcher.rc.
+// 控件编号与 assets/windows/launcher.rc 中的定义一致
 const API: i32 = 101;
 const REFRESH: i32 = 102;
 const WIDTH: i32 = 103;
@@ -40,6 +44,11 @@ const HEIGHT: i32 = 104;
 const SYNC: i32 = 105;
 const TOP: i32 = 106;
 const STATUS: i32 = 107;
+const LANGUAGE_PICKER: i32 = 108;
+const BACKEND_LABEL: i32 = 109;
+const WIDTH_LABEL: i32 = 110;
+const HEIGHT_LABEL: i32 = 111;
+const LANGUAGE_LABEL: i32 = 112;
 const LAYOUT_FIELDS: u32 = WM_APP + 1;
 const SCAN_READY: u32 = WM_APP + 2;
 
@@ -49,8 +58,8 @@ struct Scan {
     rescan: bool,
 }
 
-// Take the sender before the final notification so the UI observes disconnection,
-// including when a probe unwinds. No window-owned data is passed to a worker.
+// 最后一次通知前先释放发送端，让界面在探测线程正常结束或异常展开时都能发现通道已关闭
+// 工作线程不持有窗口拥有的数据
 struct ScanOutput {
     tx: Option<mpsc::Sender<Backend>>,
     target: isize,
@@ -88,12 +97,98 @@ impl Drop for ScanOutput {
 thread_local! {
     static SCAN: RefCell<Option<Scan>> = const { RefCell::new(None) };
     static DARK: Cell<bool> = const { Cell::new(false) };
+    static NOTICE: RefCell<Notice> = const { RefCell::new(Notice::Empty) };
 }
 
-fn status(hwnd: HWND, text: &str) {
-    unsafe {
-        let _ = SetDlgItemTextW(hwnd, STATUS, &HSTRING::from(text));
+enum Notice {
+    Empty,
+    Scanning,
+    NoneAvailable,
+    Available(isize),
+    Opened,
+    Choose,
+    Range { id: i32, min: u32, max: u32 },
+    LaunchError(std::io::Error),
+}
+
+impl Notice {
+    fn label(&self) -> String {
+        match self {
+            Self::Empty => String::new(),
+            Self::Scanning => text!(launcher.scanning).into(),
+            Self::NoneAvailable => text!(launcher.none).into(),
+            Self::Available(count) => text!(launcher.available, count = count),
+            Self::Opened => text!(launcher.opened).into(),
+            Self::Choose => text!(launcher.choose).into(),
+            Self::Range {
+                id: WIDTH,
+                min,
+                max,
+            } => text!(launcher.width_range, min = min, max = max),
+            Self::Range { min, max, .. } => text!(launcher.height_range, min = min, max = max),
+            Self::LaunchError(error) => text!(launcher.launch_error, error = error),
+        }
     }
+}
+
+fn update_status(hwnd: HWND) {
+    let label = NOTICE.with_borrow(Notice::label);
+    unsafe {
+        let _ = SetDlgItemTextW(hwnd, STATUS, &HSTRING::from(label));
+    }
+}
+fn status(hwnd: HWND, notice: Notice) {
+    NOTICE.replace(notice);
+    update_status(hwnd);
+}
+
+fn apply_language(hwnd: HWND) {
+    let lang = Language::current();
+    language_windows::set_launcher_language(hwnd, lang);
+    unsafe {
+        let _ = SetWindowTextW(hwnd, &HSTRING::from(text!(lang, launcher.title)));
+        for (id, caption) in [
+            (BACKEND_LABEL, text!(lang, launcher.backend)),
+            (REFRESH, text!(lang, launcher.refresh)),
+            (WIDTH_LABEL, text!(lang, launcher.width)),
+            (HEIGHT_LABEL, text!(lang, launcher.height)),
+            (SYNC, text!(lang, launcher.vsync)),
+            (TOP, text!(lang, launcher.topmost)),
+            (LANGUAGE_LABEL, text!(lang, launcher.language)),
+            (IDOK.0, text!(lang, launcher.launch)),
+        ] {
+            let _ = SetDlgItemTextW(hwnd, id, &HSTRING::from(caption));
+        }
+    }
+    if let Some(row) = (0..combo_for(hwnd, LANGUAGE_PICKER, CB_GETCOUNT, 0, 0).max(0) as usize)
+        .find(|&i| combo_for(hwnd, LANGUAGE_PICKER, CB_GETITEMDATA, i, 0) == lang.code() as isize)
+    {
+        combo_for(hwnd, LANGUAGE_PICKER, CB_SETCURSEL, row, 0);
+    }
+    // 重建显示文字，按后端标识恢复选择，不重新探测驱动
+    let choice = selected(hwnd);
+    let items: Vec<_> = (0..combo(hwnd, CB_GETCOUNT, 0, 0).max(0) as usize)
+        .filter_map(|row| backend_at(hwnd, row))
+        .collect();
+    if !items.is_empty() {
+        combo(hwnd, CB_RESETCONTENT, 0, 0);
+        for (row, api) in items.into_iter().enumerate() {
+            if let Some(index) = insert_backend(hwnd, row, api)
+                && Some(api) == choice
+            {
+                combo(hwnd, CB_SETCURSEL, index, 0);
+            }
+        }
+    }
+    update_status(hwnd);
+}
+
+fn insert_backend(hwnd: HWND, at: usize, api: Backend) -> Option<usize> {
+    let caption = HSTRING::from(api.label());
+    let row = usize::try_from(combo(hwnd, CB_INSERTSTRING, at, caption.as_ptr() as isize)).ok()?;
+    let id = Backend::ALL.iter().position(|&b| b == api).unwrap();
+    combo(hwnd, CB_SETITEMDATA, row, id as isize);
+    Some(row)
 }
 fn enable(hwnd: HWND, id: i32, on: bool) {
     unsafe {
@@ -103,7 +198,10 @@ fn enable(hwnd: HWND, id: i32, on: bool) {
     }
 }
 fn combo(hwnd: HWND, msg: u32, w: usize, l: isize) -> isize {
-    unsafe { SendDlgItemMessageW(hwnd, API, msg, WPARAM(w), LPARAM(l)).0 }
+    combo_for(hwnd, API, msg, w, l)
+}
+fn combo_for(hwnd: HWND, id: i32, msg: u32, w: usize, l: isize) -> isize {
+    unsafe { SendDlgItemMessageW(hwnd, id, msg, WPARAM(w), LPARAM(l)).0 }
 }
 
 fn backend_at(hwnd: HWND, row: usize) -> Option<Backend> {
@@ -121,7 +219,7 @@ fn receive_scan(hwnd: HWND, rx: mpsc::Receiver<Backend>) -> Option<Backend> {
     for id in [API, REFRESH, IDOK.0] {
         enable(hwnd, id, false);
     }
-    status(hwnd, "Checking graphics backends...");
+    status(hwnd, Notice::Scanning);
     SCAN.replace(Some(Scan {
         rx,
         preferred,
@@ -147,7 +245,7 @@ fn start_scan(hwnd: HWND) {
     };
     if let Err(e) = std::thread::Builder::new().spawn(move || {
         let mut jobs = Backend::ALL;
-        // Software needs no GPU driver. On refresh, also start the previous choice early.
+        // 软件渲染无需显卡驱动，首次检测时排在最前；刷新时优先复查当前选项
         let software = jobs.iter().position(|&b| b == Backend::Software).unwrap();
         jobs[..=software].rotate_right(1);
         if let Some(i) = jobs.iter().position(|&b| Some(b) == preferred) {
@@ -160,26 +258,29 @@ fn start_scan(hwnd: HWND) {
             }
             while let Some(&api) = jobs.get(next.fetch_add(1, Ordering::Relaxed)) {
                 match native::probe(api, None) {
-                    Ok(()) if !output.publish(api) => break, // The dialog closed.
+                    Ok(()) if !output.publish(api) => break, // 对话框已关闭
                     Ok(()) => (),
-                    Err(e) => eprintln!("{}: {e}", api.label()),
+                    Err(e) => eprintln!(
+                        "{}",
+                        text!(cli.detect_error, backend = api.label(), error = e)
+                    ),
                 }
             }
         };
         std::thread::scope(|scope| {
-            // Leave time for the window on machines with only one or two logical CPUs.
+            // 逻辑处理器不超过两个时只用一个探测线程，为窗口保留处理时间
             if std::thread::available_parallelism().is_ok_and(|n| n.get() > 2) {
                 let _ = std::thread::Builder::new().spawn_scoped(scope, &work);
             }
             work();
         });
     }) {
-        eprintln!("Could not start backend discovery: {e}");
+        eprintln!("{}", text!(launcher.scan_error, error = e));
     }
 }
 
 fn poll_scan(hwnd: HWND) {
-    // Release the RefCell borrow before messaging any control: Win32 can reenter the dialog.
+    // 发送控件消息前先释放 RefCell 的借用，因为 Win32 可能再次进入对话框过程
     let Some((new, preferred, done, rescan)) = SCAN.with_borrow_mut(|s| {
         let scan = s.as_ref()?;
         let mut new = vec![];
@@ -205,13 +306,7 @@ fn poll_scan(hwnd: HWND) {
         let at = (0..count)
             .find(|&i| combo(hwnd, CB_GETITEMDATA, i, 0) > id)
             .unwrap_or(count);
-        let text = HSTRING::from(api.label());
-        let row = combo(hwnd, CB_INSERTSTRING, at, text.as_ptr() as isize);
-        if row < 0 {
-            continue;
-        }
-        combo(hwnd, CB_SETITEMDATA, row as usize, id);
-        added = true;
+        added |= insert_backend(hwnd, at, api).is_some();
     }
     if added {
         let count = combo(hwnd, CB_GETCOUNT, 0, 0) as usize;
@@ -225,38 +320,34 @@ fn poll_scan(hwnd: HWND) {
         if rescan {
             start_scan(hwnd);
         } else if selected(hwnd).is_none() {
-            status(hwnd, "No supported graphics backend found.");
+            status(hwnd, Notice::NoneAvailable);
         } else {
             let count = combo(hwnd, CB_GETCOUNT, 0, 0);
-            status(
-                hwnd,
-                &format!(
-                    "{count} {} available",
-                    if count == 1 { "backend" } else { "backends" }
-                ),
-            );
+            status(hwnd, Notice::Available(count));
         }
     }
 }
 
-fn launch(hwnd: HWND) -> native::Result<()> {
-    let api = selected(hwnd).ok_or("No supported graphics backend selected")?;
+fn launch(hwnd: HWND) -> Result<(), Notice> {
+    let api = selected(hwnd).ok_or(Notice::Choose)?;
     unsafe {
-        let value = |id, min, max| -> native::Result<u32> {
+        let value = |id, min, max| -> Result<u32, Notice> {
             let mut valid = BOOL::default();
             let v = GetDlgItemInt(hwnd, id, Some(&mut valid), false);
             if !valid.as_bool() || !(min..=max).contains(&v) {
-                return Err(format!(
-                    "{} must be {min} to {max}.",
-                    if id == WIDTH { "Width" } else { "Height" }
-                )
-                .into());
+                return Err(Notice::Range { id, min, max });
             }
             Ok(v)
         };
-        Command::new(std::env::current_exe()?)
+        Command::new(std::env::current_exe().map_err(Notice::LaunchError)?)
             .env(GUI_RENDER_ENV, "1")
+            .env(
+                language_windows::LAUNCHER_ENV,
+                (hwnd.0 as usize).to_string(),
+            )
             .args([
+                "--lang",
+                Language::current().tag(),
                 "--render",
                 api.argument(),
                 "--width",
@@ -270,8 +361,13 @@ fn launch(hwnd: HWND) -> native::Result<()> {
                     "0"
                 },
             ])
+            // 图形子进程通过窗口报告错误，无需继承启动器可能已释放的控制台句柄
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
             .creation_flags(0x0800_0000)
-            .spawn()?;
+            .spawn()
+            .map_err(Notice::LaunchError)?;
     }
     Ok(())
 }
@@ -310,15 +406,24 @@ fn apply_theme(hwnd: HWND, dark: bool) {
         } else {
             PCWSTR::null()
         };
-        for id in [API, REFRESH, WIDTH, HEIGHT, SYNC, TOP, IDOK.0] {
+        for id in [
+            API,
+            REFRESH,
+            WIDTH,
+            HEIGHT,
+            SYNC,
+            TOP,
+            LANGUAGE_PICKER,
+            IDOK.0,
+        ] {
             if let Ok(control) = GetDlgItem(Some(hwnd), id) {
-                let class = if dark && id == API {
+                let class = if dark && matches!(id, API | LANGUAGE_PICKER) {
                     w!("DarkMode_CFD")
                 } else {
                     name
                 };
                 let _ = SetWindowTheme(control, class, None);
-                if id == API {
+                if matches!(id, API | LANGUAGE_PICKER) {
                     let mut info = COMBOBOXINFO {
                         cbSize: size_of::<COMBOBOXINFO>() as u32,
                         ..Default::default()
@@ -366,8 +471,21 @@ unsafe extern "system" fn dialog(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
                 let id = (wp.0 & 0xffff) as i32;
                 if id == IDOK.0 {
                     match launch(hwnd) {
-                        Ok(()) => status(hwnd, "Render window launched."),
-                        Err(e) => status(hwnd, &e.to_string()),
+                        Ok(()) => status(hwnd, Notice::Opened),
+                        Err(notice) => status(hwnd, notice),
+                    }
+                } else if id == LANGUAGE_PICKER && (wp.0 >> 16) as u32 == CBN_SELCHANGE {
+                    let row = combo_for(hwnd, id, CB_GETCURSEL, 0, 0);
+                    if row >= 0
+                        && let Some(lang) =
+                            Language::from_code(
+                                combo_for(hwnd, id, CB_GETITEMDATA, row as usize, 0) as usize,
+                            )
+                        && lang != Language::current()
+                    {
+                        lang.activate();
+                        apply_language(hwnd);
+                        language_windows::notify_renderers(lang);
                     }
                 } else if id == IDCANCEL.0 {
                     let _ = EndDialog(hwnd, 0);
@@ -400,16 +518,17 @@ unsafe extern "system" fn dialog(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
                 0
             }
             WM_DPICHANGED => {
-                // Let the PMv2 dialog manager scale its font and children first.
+                // 先让对话框按当前显示器的 DPI 缩放字体和子控件
                 let _ = PostMessageW(Some(hwnd), LAYOUT_FIELDS, WPARAM(0), LPARAM(0));
                 0
             }
             LAYOUT_FIELDS => {
+                fields::update_status_font(hwnd);
                 fields::layout(hwnd);
                 1
             }
-            WM_DRAWITEM if wp.0 == API as usize => {
-                fields::draw_api(hwnd, &*(lp.0 as *const DRAWITEMSTRUCT));
+            WM_DRAWITEM if matches!(wp.0 as i32, API | LANGUAGE_PICKER) => {
+                fields::draw_combo(hwnd, &*(lp.0 as *const DRAWITEMSTRUCT));
                 1
             }
             WM_CTLCOLORDLG | WM_CTLCOLORSTATIC | WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX
@@ -433,6 +552,11 @@ unsafe extern "system" fn dialog(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
             }
             WM_DESTROY => {
                 SCAN.replace(None);
+                language_windows::forget_launcher(hwnd);
+                0
+            }
+            WM_NCDESTROY => {
+                fields::release_status_font(hwnd);
                 0
             }
             _ => 0,
@@ -442,6 +566,28 @@ unsafe extern "system" fn dialog(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
 
 fn initialize_fields(hwnd: HWND) {
     fields::attach_edits(hwnd);
+    fields::update_status_font(hwnd);
+    for lang in Language::all() {
+        let name = HSTRING::from(lang.name());
+        let row = combo_for(
+            hwnd,
+            LANGUAGE_PICKER,
+            CB_ADDSTRING,
+            0,
+            name.as_ptr() as isize,
+        );
+        if row >= 0 {
+            combo_for(
+                hwnd,
+                LANGUAGE_PICKER,
+                CB_SETITEMDATA,
+                row as usize,
+                lang.code() as isize,
+            );
+        }
+    }
+    NOTICE.replace(Notice::Empty);
+    apply_language(hwnd);
     unsafe {
         let _ = SetDlgItemInt(hwnd, WIDTH, 1024, false);
         let _ = SetDlgItemInt(hwnd, HEIGHT, 576, false);
@@ -458,7 +604,7 @@ fn init_launcher() -> windows::core::Result<()> {
         })
         .ok()?;
 
-        // Inherit the dialog procedure and its extra window storage from USER32.
+        // 从 USER32 的对话框类继承窗口过程和附加存储空间
         let mut class = WNDCLASSEXW {
             cbSize: size_of::<WNDCLASSEXW>() as u32,
             ..Default::default()
@@ -500,7 +646,7 @@ pub fn show_error(message: &str) {
         MessageBoxW(
             None,
             &HSTRING::from(message),
-            w!("Renderer Test Tool"),
+            &HSTRING::from(text!(launcher.title)),
             MB_OK | MB_ICONERROR,
         );
     }
@@ -560,7 +706,7 @@ mod tests {
             tx.send(Backend::Software).unwrap();
             poll_scan(hwnd);
             assert!(enabled(IDOK.0) && !enabled(REFRESH));
-            // Confirm the only visible choice; later hardware must not steal it.
+            // 确认当前唯一的选项；稍后检测到硬件后端也不应改变用户的选择
             dialog(
                 hwnd,
                 WM_COMMAND,
@@ -591,7 +737,7 @@ mod tests {
             let len = GetDlgItemTextW(hwnd, STATUS, &mut text);
             assert_eq!(
                 String::from_utf16_lossy(&text[..len as usize]),
-                "No supported graphics backend found."
+                text!(launcher.none)
             );
             DestroyWindow(hwnd).unwrap();
         }

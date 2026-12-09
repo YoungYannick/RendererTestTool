@@ -1,0 +1,139 @@
+[language]
+id = 2
+name = "繁體中文"
+font = "Microsoft JhengHei UI"
+aliases = ["zh-Hant", "zh-HK", "zh-MO", "zh-CHT", "cmn-Hant", "cmn-TW", "cmn-HK", "cmn-MO", "yue"]
+
+[launcher]
+title = "圖形後端測試工具"
+backend = "圖形後端(&G)"
+refresh = "重新整理(&R)"
+width = "寬度(&W)"
+height = "高度(&H)"
+vsync = "垂直同步(&V)"
+topmost = "視窗置頂(&T)"
+launch = "啟動算繪(&L)"
+language = "語言(&A)"
+scanning = "正在偵測圖形後端…"
+none = "未偵測到可用的圖形後端"
+available = "可用的圖形後端：{count} 個"
+opened = "已開啟算繪視窗"
+choose = "請選擇可用的圖形後端"
+width_range = "寬度必須是 {min} 到 {max} 之間的整數"
+height_range = "高度必須是 {min} 到 {max} 之間的整數"
+launch_error = "無法開啟算繪視窗：{error}"
+scan_error = "無法開始偵測圖形後端：{error}"
+
+[backend]
+software = "軟體算繪"
+
+[render]
+title = "算繪測試：{backend}"
+fps = "影格率：{fps}"
+size = "視窗大小：{width} × {height}"
+speed = "轉速：{value}"
+expand = "展開設定"
+collapse = "收合設定"
+reset = "重設"
+vsync_on = "垂直同步：開啟"
+vsync_off = "垂直同步：關閉"
+vsync_driver = "垂直同步：由驅動程式控制"
+spin_on = "自動旋轉：開啟"
+spin_off = "自動旋轉：關閉"
+reverse_on = "反向旋轉：開啟"
+reverse_off = "反向旋轉：關閉"
+
+[shape]
+triangle = "三角形"
+square = "正方形"
+pentagon = "正五邊形"
+hexagon = "正六邊形"
+star = "五角星"
+tetrahedron = "正四面體"
+cube = "立方體"
+octahedron = "正八面體"
+dodecahedron = "正十二面體"
+icosahedron = "正二十面體"
+geodesic1 = "一級細分球"
+geodesic2 = "二級細分球"
+globe1 = "地球地圖 1"
+globe2 = "地球地圖 2"
+globe3 = "地球地圖 3"
+
+[cli]
+help = """RendererTestTool {version} — Windows 圖形後端測試工具
+偵測本機可用的圖形 API、查看即時算繪畫面，或在隱藏視窗中確認能否正常繪製。
+
+用法：RendererTestTool.exe [--lang <語言>] [命令]
+  （無命令）                開啟圖形啟動器
+  --lang <語言>             終端機和介面的語言：{languages}。預設為 auto，使用 Windows 顯示語言
+  --help, -h                顯示使用說明
+  --version, --v, -V, -v    顯示版本
+  --list-backends           列出本機可用的後端，每行一個
+  --render <後端> [選項]    開啟互動式算繪視窗
+  --smoke-test <後端>       在隱藏視窗中測試繪製、調整大小及切換垂直同步，輸出 PASS（通過）或 FAIL（失敗）
+
+後端：{backends}（gl 是 opengl 的別名）
+
+--render 選項（也可使用 --選項=值）：
+  --width <整數>     視窗寬度，400–7680，預設為 {width}
+  --height <整數>    視窗高度，300–4320，預設為 {height}
+  --vsync <0|1>      垂直同步：0 關閉（預設），1 開啟
+
+範例：
+  RendererTestTool.exe --lang zh-TW
+  RendererTestTool.exe --render d3d11 --lang zh-TW --width 1280 --height 720 --vsync 1
+  RendererTestTool.exe --smoke-test d3d12 --lang zh-TW
+
+結束代碼：0 成功，1 執行失敗，2 參數錯誤"""
+lang_missing = "--lang 缺少語言值，可用的語言：{languages}"
+lang_invalid = "--lang 不支援語言 {value}，可用的語言：{languages}"
+extra = "{mode} 不接受額外參數：{arg}"
+backend_missing = "{mode} 缺少後端名稱，可用的後端：{backends}"
+backend_invalid = "{mode} 不支援後端 {name}，可用的後端：{backends}"
+option_unknown = "--render 不支援選項：{arg}"
+duplicate = "重複指定了 {name}"
+value_missing = "{name} 缺少數值，請輸入 {min} 到 {max} 之間的整數"
+value_invalid = "{name} 的值 {value} 無效，請輸入 {min} 到 {max} 之間的整數"
+unknown = "未知的命令：{cmd}"
+usage_error = "參數錯誤：{error}\n請執行 RendererTestTool.exe --help --lang {lang} 查看使用說明"
+detect_error = "無法偵測 {backend}：{error}"
+smoke_start = "正在測試 {id}（{backend}，隱藏視窗）…"
+smoke_fail = "FAIL {id}: 測試失敗：{error}"
+smoke_pass = "PASS {id}：繪製、調整視窗大小及切換垂直同步的測試皆已通過（{ms} 毫秒）"
+render_start = "正在啟動 {backend}：{width} × {height}，垂直同步{vsync}"
+render_failed = "{backend} 算繪失敗：{error}"
+on = "開啟"
+off = "關閉"
+windows_only = "圖形後端測試工具僅能在 Windows 上執行"
+
+[error]
+icon = "內嵌的程式圖示無效"
+map_data = "無法解析內建地圖的 JSON 資料"
+window_handle = "無法取得 Win32 視窗控制代碼"
+font_dc = "無法建立繪製文字所需的裝置內容"
+font_create = "無法建立介面字型"
+font_select = "無法在裝置內容中選用介面字型"
+glyph_measure = "無法測量字元「{ch}」的字形"
+glyph_bitmap = "無法產生字元「{ch}」的字形點陣圖"
+library = "無法載入系統程式庫 {name}：{error}"
+no_frame = "無法顯示任何影格"
+d3d9_create = "呼叫 Direct3DCreate9 失敗"
+d3d9_device = "找不到 Direct3D 9 硬體加速裝置（HAL）"
+dxgi_adapter = "找不到 DXGI 硬體顯示卡"
+dxgi_buffer = "場景資料超過 Direct3D 頂點緩衝區的大小限制"
+wgl_format = "找不到相容的 WGL 像素格式"
+wgl_rgba = "找不到支援雙緩衝的 WGL RGBA 像素格式"
+gl = "OpenGL 錯誤：0x{code:04x}"
+software_dc = "無法取得軟體算繪視窗的裝置內容"
+software_size = "軟體算繪的畫面緩衝區尺寸無效"
+software_buffer = "軟體算繪的畫面緩衝區過大"
+software_present = "GDI 無法顯示軟體算繪的畫面緩衝區"
+vk_formats = "找不到可用的 Vulkan 表面格式"
+vk_alpha = "找不到可用的 Vulkan 透明度合成模式"
+vk_device = "找不到 Vulkan 實體裝置"
+vk_swapchain = "裝置不支援 VK_KHR_swapchain 擴充功能"
+vk_graphics = "找不到 Vulkan 圖形佇列"
+vk_present = "找不到 Vulkan 呈現佇列"
+vk_buffer = "頂點緩衝區過大"
+vk_memory = "找不到主機可存取的 Vulkan 頂點緩衝區記憶體"

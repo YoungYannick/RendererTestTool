@@ -1,0 +1,139 @@
+[language]
+id = 1
+name = "简体中文"
+font = "Microsoft YaHei UI"
+aliases = ["zh", "zh-Hans", "zh-SG", "zh-CHS", "cmn", "cmn-Hans", "yue-Hans", "yue-CN", "yue-SG"]
+
+[launcher]
+title = "图形后端测试工具"
+backend = "图形后端(&G)"
+refresh = "刷新(&R)"
+width = "宽度(&W)"
+height = "高度(&H)"
+vsync = "垂直同步(&V)"
+topmost = "窗口置顶(&T)"
+launch = "启动渲染(&L)"
+language = "语言(&A)"
+scanning = "正在检测图形后端…"
+none = "未检测到可用的图形后端"
+available = "可用图形后端：{count} 个"
+opened = "已打开渲染窗口"
+choose = "请选择可用的图形后端"
+width_range = "宽度必须是 {min} 到 {max} 之间的整数"
+height_range = "高度必须是 {min} 到 {max} 之间的整数"
+launch_error = "无法启动渲染：{error}"
+scan_error = "无法启动后端检测：{error}"
+
+[backend]
+software = "软件渲染"
+
+[render]
+title = "渲染测试：{backend}"
+fps = "帧率：{fps}"
+size = "窗口尺寸：{width} × {height}"
+speed = "转速：{value}"
+expand = "展开设置"
+collapse = "收起设置"
+reset = "重置"
+vsync_on = "垂直同步：开"
+vsync_off = "垂直同步：关"
+vsync_driver = "垂直同步：由驱动控制"
+spin_on = "自动旋转：开"
+spin_off = "自动旋转：关"
+reverse_on = "反向旋转：开"
+reverse_off = "反向旋转：关"
+
+[shape]
+triangle = "三角形"
+square = "正方形"
+pentagon = "正五边形"
+hexagon = "正六边形"
+star = "五角星"
+tetrahedron = "正四面体"
+cube = "立方体"
+octahedron = "正八面体"
+dodecahedron = "正十二面体"
+icosahedron = "正二十面体"
+geodesic1 = "一级细分球"
+geodesic2 = "二级细分球"
+globe1 = "地球地图 1"
+globe2 = "地球地图 2"
+globe3 = "地球地图 3"
+
+[cli]
+help = """RendererTestTool {version} — Windows 图形后端测试工具
+用于检测本机可用的图形 API、观察实时渲染，或在隐藏窗口中验证绘制是否成功
+
+用法：RendererTestTool.exe [--lang <语言>] [命令]
+  （无命令）                打开图形启动器
+  --lang <语言>             终端和界面语言：{languages}。默认 auto，跟随 Windows 显示语言
+  --help, -h                显示此帮助
+  --version, --v, -V, -v    显示版本
+  --list-backends           列出本机实际可用的后端，每行一个
+  --render <后端> [选项]    打开交互式渲染窗口
+  --smoke-test <后端>       在隐藏窗口中测试绘制、调整尺寸及切换垂直同步，输出 PASS（通过）或 FAIL（失败）
+
+后端：{backends}（gl 是 opengl 的别名）
+
+--render 选项（也支持 --选项=值）：
+  --width <整数>     窗口宽度，400–7680，默认 {width}
+  --height <整数>    窗口高度，300–4320，默认 {height}
+  --vsync <0|1>      垂直同步：0 关闭（默认），1 开启
+
+示例：
+  RendererTestTool.exe --lang en
+  RendererTestTool.exe --render d3d11 --width 1280 --height 720 --vsync 1
+  RendererTestTool.exe --smoke-test d3d12 --lang en
+
+退出码：0 成功，1 运行失败，2 参数错误"""
+lang_missing = "--lang 缺少语言值，可选：{languages}"
+lang_invalid = "--lang 不支持语言 {value}，可选：{languages}"
+extra = "{mode} 不接受额外参数：{arg}"
+backend_missing = "{mode} 缺少后端名称。可选：{backends}"
+backend_invalid = "{mode} 不支持后端 {name}。可选：{backends}"
+option_unknown = "--render 不支持参数：{arg}"
+duplicate = "{name} 重复指定"
+value_missing = "{name} 缺少值，需要 {min} 到 {max} 之间的整数"
+value_invalid = "{name} 的值 {value} 无效，需要 {min} 到 {max} 之间的整数"
+unknown = "未知命令：{cmd}"
+usage_error = "参数错误：{error}\n运行 RendererTestTool.exe --help --lang {lang} 查看用法"
+detect_error = "{backend} 检测失败：{error}"
+smoke_start = "正在测试 {id}（{backend}，隐藏窗口）…"
+smoke_fail = "FAIL {id}: 测试失败：{error}"
+smoke_pass = "PASS {id}：绘制、调整尺寸和切换垂直同步测试通过（{ms} 毫秒）"
+render_start = "正在启动 {backend}：{width} × {height}，垂直同步{vsync}"
+render_failed = "{backend} 渲染失败：{error}"
+on = "开启"
+off = "关闭"
+windows_only = "图形后端测试工具只能在 Windows 上运行"
+
+[error]
+icon = "内嵌的程序图标无效"
+map_data = "无法解析内置地图的 JSON 数据"
+window_handle = "无法获取 Win32 窗口句柄"
+font_dc = "无法创建用于绘制文字的设备上下文"
+font_create = "无法创建中文界面字体"
+font_select = "无法将中文界面字体选入设备上下文"
+glyph_measure = "无法测量字符“{ch}”的字形"
+glyph_bitmap = "无法生成字符“{ch}”的字形位图"
+library = "无法加载系统库 {name}：{error}"
+no_frame = "未能显示任何一帧"
+d3d9_create = "调用 Direct3DCreate9 失败"
+d3d9_device = "未找到 Direct3D 9 硬件加速设备（HAL）"
+dxgi_adapter = "未找到 DXGI 硬件适配器"
+dxgi_buffer = "场景数据超出 Direct3D 顶点缓冲区的大小限制"
+wgl_format = "未找到兼容的 WGL 像素格式"
+wgl_rgba = "未找到支持双缓冲的 WGL RGBA 像素格式"
+gl = "OpenGL 错误：0x{code:04x}"
+software_dc = "无法获取软件渲染窗口的设备上下文"
+software_size = "软件渲染帧缓冲区的尺寸无效"
+software_buffer = "软件渲染的帧缓冲区过大"
+software_present = "GDI 无法显示软件渲染的帧缓冲区"
+vk_formats = "未找到可用的 Vulkan 表面格式"
+vk_alpha = "未找到可用的 Vulkan 透明度合成模式"
+vk_device = "未找到 Vulkan 物理设备"
+vk_swapchain = "设备不支持 VK_KHR_swapchain 扩展"
+vk_graphics = "未找到 Vulkan 图形队列"
+vk_present = "未找到 Vulkan 呈现队列"
+vk_buffer = "顶点缓冲区过大"
+vk_memory = "未找到可供主机访问的 Vulkan 顶点缓冲区内存"

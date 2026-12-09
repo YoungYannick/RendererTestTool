@@ -43,7 +43,7 @@ try {
         }
 
         $targetDir = Join-Path $root $cfg.TargetDir
-        # build.rs uses the Cargo.toml version unless APP_VERSION overrides it.
+        # build.rs 默认使用 Cargo.toml 中的版本号，也可用 APP_VERSION 覆盖
         & cargo build --release --target-dir $targetDir
         if ($LASTEXITCODE -ne 0) { throw "cargo build 失败：$($cfg.Name)" }
 
@@ -59,7 +59,7 @@ try {
 
         <#
         $upxZip = Join-Path $distDir "$package-upx-$version.zip"
-        # An optional package from a previous build must not pass release validation.
+        # 防止上次构建遗留的可选压缩包被误判为本次发布产物
         if (Test-Path -LiteralPath $upxZip -PathType Leaf) {
             Remove-Item -LiteralPath $upxZip
         }
