@@ -118,13 +118,17 @@ fn assert_centered_ink(image: &image::RgbImage, r: RECT, numeric: bool) {
 }
 
 fn offscreen_dialog() -> HWND {
+    offscreen_dialog_with(Some(fixture))
+}
+
+fn offscreen_dialog_with(proc: DLGPROC) -> HWND {
     init_launcher().unwrap();
     unsafe {
         let hwnd = CreateDialogParamW(
             Some(GetModuleHandleW(None).unwrap().into()),
             PCWSTR(100 as _),
             None,
-            Some(fixture),
+            proc,
             LPARAM(0),
         )
         .unwrap();
@@ -152,11 +156,94 @@ fn offscreen_dialog() -> HWND {
 }
 
 #[test]
+#[ignore = "measures real graphics drivers; run on an idle desktop with --nocapture"]
+fn measure_launcher_discovery() {
+    use std::time::Instant;
+    use windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
+
+    thread_local! {
+        static INIT: Cell<Option<(Instant, Instant)>> = const { Cell::new(None) };
+    }
+    unsafe extern "system" fn timed_dialog(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> isize {
+        if msg == WM_INITDIALOG {
+            let entered = Instant::now();
+            let result = unsafe { dialog(hwnd, msg, wp, lp) };
+            INIT.set(Some((entered, Instant::now())));
+            return result;
+        }
+        unsafe { dialog(hwnd, msg, wp, lp) }
+    }
+
+    unsafe {
+        let start = Instant::now();
+        let hwnd = offscreen_dialog_with(Some(timed_dialog));
+        UpdateWindow(hwnd).ok().unwrap();
+        let paint = start.elapsed();
+        let (entered, returned) = INIT.take().unwrap();
+        println!(
+            "before_init_ms={} dialog_init_us={}",
+            (entered - start).as_millis(),
+            (returned - entered).as_micros()
+        );
+        let enabled = |id| IsWindowEnabled(GetDlgItem(Some(hwnd), id).unwrap()).as_bool();
+        let (mut first, mut hardware) = (None, None);
+        let timeout = SetTimer(Some(hwnd), 92, 30_000, None);
+        assert_ne!(timeout, 0);
+        let mut msg = MSG::default();
+        loop {
+            let elapsed = start.elapsed();
+            if enabled(IDOK.0)
+                && let Some(api) = selected(hwnd)
+            {
+                first.get_or_insert((elapsed, api));
+            }
+            let count = combo(hwnd, CB_GETCOUNT, 0, 0) as usize;
+            if (0..count).any(|row| {
+                Backend::ALL[combo(hwnd, CB_GETITEMDATA, row, 0) as usize] != Backend::Software
+            }) {
+                hardware.get_or_insert(elapsed);
+            }
+            if enabled(REFRESH) {
+                let (at, api) = first.expect("no usable backend");
+                let gpu = hardware.map_or_else(|| "n/a".to_owned(), |d| d.as_millis().to_string());
+                println!(
+                    "paint_ms={} first_ms={} first={api:?} gpu_ms={gpu} all_ms={} count={count}",
+                    paint.as_millis(),
+                    at.as_millis(),
+                    elapsed.as_millis()
+                );
+                break;
+            }
+            assert!(GetMessageW(&mut msg, None, 0, 0).0 > 0);
+            assert!(
+                !(msg.hwnd == hwnd && msg.message == WM_TIMER && msg.wParam.0 == timeout),
+                "discovery timed out: active={}, first={first:?}, count={count}, refresh={}",
+                SCAN.with_borrow(Option::is_some),
+                enabled(REFRESH)
+            );
+            let _ = DispatchMessageW(&msg);
+        }
+        DestroyWindow(hwnd).unwrap();
+    }
+}
+
+#[test]
 fn launcher_exposes_its_window_class() {
     let hwnd = offscreen_dialog();
     unsafe {
         let mut name = [0u16; 64];
         let len = GetClassNameW(hwnd, &mut name);
+        let mut class = WNDCLASSEXW {
+            cbSize: size_of::<WNDCLASSEXW>() as u32,
+            ..Default::default()
+        };
+        GetClassInfoExW(
+            Some(GetModuleHandleW(None).unwrap().into()),
+            PCWSTR(name.as_ptr()),
+            &mut class,
+        )
+        .unwrap();
+        assert!(!class.hIcon.is_invalid() && !class.hIconSm.is_invalid());
         DestroyWindow(hwnd).unwrap();
         assert_eq!(
             String::from_utf16_lossy(&name[..len as usize]),
@@ -169,6 +256,13 @@ fn launcher_exposes_its_window_class() {
 fn title_bar_can_minimize_and_restore() {
     let hwnd = offscreen_dialog();
     unsafe {
+        let is_topmost = || GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0;
+        assert!(is_topmost());
+        for (checked, expected) in [(BST_UNCHECKED, false), (BST_CHECKED, true)] {
+            CheckDlgButton(hwnd, TOP, checked).unwrap();
+            SendMessageW(hwnd, WM_COMMAND, Some(WPARAM(TOP as usize)), None);
+            assert_eq!(is_topmost(), expected);
+        }
         let style = WINDOW_STYLE(GetWindowLongW(hwnd, GWL_STYLE) as u32);
         assert!(style.contains(WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX));
         assert!(!style.contains(WS_MAXIMIZEBOX));

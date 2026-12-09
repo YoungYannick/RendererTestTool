@@ -36,6 +36,7 @@ cargo run -- --render d3d11 --width 1024 --height 576 --vsync 0
 cargo build --release                                 # 输出 target\release\RendererTestTool.exe
 powershell -ExecutionPolicy Bypass -File .\build.ps1  # 打包到 dist\
 cargo test                                            # 常规回归测试
+cargo test --release measure_launcher_discovery -- --ignored --nocapture # 单独测量窗口就绪、首项可用和整轮识别耗时
 cargo test --release -- --include-ignored --nocapture # 对本机可用后端做完整场景测试，需图形驱动
 ```
 

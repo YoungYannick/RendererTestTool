@@ -3,13 +3,20 @@ use std::{
     cell::{Cell, RefCell},
     os::windows::process::CommandExt,
     process::Command,
-    sync::{OnceLock, mpsc},
+    sync::{
+        OnceLock,
+        atomic::{AtomicUsize, Ordering},
+        mpsc,
+    },
 };
 use windows::{
     Win32::{
         Foundation::*,
         Graphics::{Dwm::*, Gdi::*},
-        System::LibraryLoader::GetModuleHandleW,
+        System::{
+            LibraryLoader::GetModuleHandleW,
+            Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL},
+        },
         UI::{
             Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW},
             Controls::*,
@@ -30,14 +37,51 @@ const HEIGHT: i32 = 104;
 const SYNC: i32 = 105;
 const TOP: i32 = 106;
 const STATUS: i32 = 107;
-const SCAN_TIMER: usize = 1;
 const LAYOUT_FIELDS: u32 = WM_APP + 1;
+const SCAN_READY: u32 = WM_APP + 2;
 
 struct Scan {
     rx: mpsc::Receiver<Backend>,
     preferred: Option<Backend>,
     rescan: bool,
 }
+
+// Take the sender before the final notification so the UI observes disconnection,
+// including when a probe unwinds. No window-owned data is passed to a worker.
+struct ScanOutput {
+    tx: Option<mpsc::Sender<Backend>>,
+    target: isize,
+}
+
+impl ScanOutput {
+    fn wake(&self) {
+        unsafe {
+            let _ = PostMessageW(
+                Some(HWND(self.target as _)),
+                SCAN_READY,
+                WPARAM(0),
+                LPARAM(0),
+            );
+        }
+    }
+
+    fn publish(&self, api: Backend) -> bool {
+        if self.tx.as_ref().is_some_and(|tx| tx.send(api).is_ok()) {
+            self.wake();
+            true
+        } else {
+            false
+        }
+    }
+}
+
+impl Drop for ScanOutput {
+    fn drop(&mut self) {
+        self.tx.take();
+        self.wake();
+    }
+}
+
 thread_local! {
     static SCAN: RefCell<Option<Scan>> = const { RefCell::new(None) };
     static DARK: Cell<bool> = const { Cell::new(false) };
@@ -59,13 +103,16 @@ fn combo(hwnd: HWND, msg: u32, w: usize, l: isize) -> isize {
     unsafe { SendDlgItemMessageW(hwnd, API, msg, WPARAM(w), LPARAM(l)).0 }
 }
 
-fn selected(hwnd: HWND) -> Option<Backend> {
-    let row = usize::try_from(combo(hwnd, CB_GETCURSEL, 0, 0)).ok()?;
+fn backend_at(hwnd: HWND, row: usize) -> Option<Backend> {
     let id = usize::try_from(combo(hwnd, CB_GETITEMDATA, row, 0)).ok()?;
     Backend::ALL.get(id).copied()
 }
 
-fn receive_scan(hwnd: HWND, rx: mpsc::Receiver<Backend>) {
+fn selected(hwnd: HWND) -> Option<Backend> {
+    backend_at(hwnd, usize::try_from(combo(hwnd, CB_GETCURSEL, 0, 0)).ok()?)
+}
+
+fn receive_scan(hwnd: HWND, rx: mpsc::Receiver<Backend>) -> Option<Backend> {
     let preferred = selected(hwnd);
     combo(hwnd, CB_RESETCONTENT, 0, 0);
     for id in [API, REFRESH, IDOK.0] {
@@ -77,9 +124,7 @@ fn receive_scan(hwnd: HWND, rx: mpsc::Receiver<Backend>) {
         preferred,
         rescan: false,
     }));
-    unsafe {
-        SetTimer(Some(hwnd), SCAN_TIMER, 60, None);
-    }
+    preferred
 }
 
 fn start_scan(hwnd: HWND) {
@@ -92,19 +137,42 @@ fn start_scan(hwnd: HWND) {
         return;
     }
     let (tx, rx) = mpsc::channel();
-    receive_scan(hwnd, rx);
-    std::thread::spawn(move || {
-        for (api, result) in native::detect() {
-            match result {
-                Ok(()) => {
-                    if tx.send(api).is_err() {
-                        break;
-                    }
-                }
-                Err(e) => eprintln!("{}: {e}", api.label()),
-            }
+    let preferred = receive_scan(hwnd, rx);
+    let output = ScanOutput {
+        tx: Some(tx),
+        target: hwnd.0 as isize,
+    };
+    if let Err(e) = std::thread::Builder::new().spawn(move || {
+        let mut jobs = Backend::ALL;
+        // Software needs no GPU driver. On refresh, also start the previous choice early.
+        let software = jobs.iter().position(|&b| b == Backend::Software).unwrap();
+        jobs[..=software].rotate_right(1);
+        if let Some(i) = jobs.iter().position(|&b| Some(b) == preferred) {
+            jobs[..=i].rotate_right(1);
         }
-    });
+        let next = AtomicUsize::new(0);
+        let work = || {
+            unsafe {
+                let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+            }
+            while let Some(&api) = jobs.get(next.fetch_add(1, Ordering::Relaxed)) {
+                match native::probe(api, None) {
+                    Ok(()) if !output.publish(api) => break, // The dialog closed.
+                    Ok(()) => (),
+                    Err(e) => eprintln!("{}: {e}", api.label()),
+                }
+            }
+        };
+        std::thread::scope(|scope| {
+            // Leave time for the window on machines with only one or two logical CPUs.
+            if std::thread::available_parallelism().is_ok_and(|n| n.get() > 2) {
+                let _ = std::thread::Builder::new().spawn_scoped(scope, &work);
+            }
+            work();
+        });
+    }) {
+        eprintln!("Could not start backend discovery: {e}");
+    }
 }
 
 fn poll_scan(hwnd: HWND) {
@@ -127,24 +195,29 @@ fn poll_scan(hwnd: HWND) {
     }) else {
         return;
     };
+    let mut added = false;
     for api in new {
+        let id = Backend::ALL.iter().position(|&b| b == api).unwrap() as isize;
+        let count = combo(hwnd, CB_GETCOUNT, 0, 0).max(0) as usize;
+        let at = (0..count)
+            .find(|&i| combo(hwnd, CB_GETITEMDATA, i, 0) > id)
+            .unwrap_or(count);
         let text = HSTRING::from(api.label());
-        let row = combo(hwnd, CB_ADDSTRING, 0, text.as_ptr() as isize);
+        let row = combo(hwnd, CB_INSERTSTRING, at, text.as_ptr() as isize);
         if row < 0 {
             continue;
         }
-        let id = Backend::ALL.iter().position(|&b| b == api).unwrap();
-        combo(hwnd, CB_SETITEMDATA, row as usize, id as isize);
-        if selected(hwnd).is_none() || preferred == Some(api) {
-            combo(hwnd, CB_SETCURSEL, row as usize, 0);
-        }
+        combo(hwnd, CB_SETITEMDATA, row as usize, id);
+        added = true;
+    }
+    if added {
+        let count = combo(hwnd, CB_GETCOUNT, 0, 0) as usize;
+        let row = preferred.and_then(|api| (0..count).find(|&i| backend_at(hwnd, i) == Some(api)));
+        combo(hwnd, CB_SETCURSEL, row.unwrap_or(0), 0);
         enable(hwnd, API, true);
         enable(hwnd, IDOK.0, true);
     }
     if done {
-        unsafe {
-            let _ = KillTimer(Some(hwnd), SCAN_TIMER);
-        }
         enable(hwnd, REFRESH, true);
         if rescan {
             start_scan(hwnd);
@@ -281,20 +354,7 @@ unsafe extern "system" fn dialog(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
         match msg {
             WM_INITDIALOG => {
                 initialize_fields(hwnd);
-                if let Ok(module) = GetModuleHandleW(None)
-                    && let Ok(icon) = LoadIconW(Some(module.into()), PCWSTR(1 as _))
-                {
-                    for kind in [ICON_SMALL, ICON_BIG] {
-                        SendMessageW(
-                            hwnd,
-                            WM_SETICON,
-                            Some(WPARAM(kind as usize)),
-                            Some(LPARAM(icon.0 as isize)),
-                        );
-                    }
-                }
                 theme(hwnd);
-                topmost(hwnd);
                 start_scan(hwnd);
                 1
             }
@@ -311,10 +371,11 @@ unsafe extern "system" fn dialog(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
                     start_scan(hwnd);
                 } else if id == TOP {
                     topmost(hwnd);
-                } else if id == API && (wp.0 >> 16) as u32 == CBN_SELCHANGE {
+                } else if id == API && matches!((wp.0 >> 16) as u32, CBN_SELCHANGE | CBN_SELENDOK) {
+                    let choice = selected(hwnd);
                     SCAN.with_borrow_mut(|s| {
                         if let Some(scan) = s {
-                            scan.preferred = None;
+                            scan.preferred = choice;
                         }
                     });
                 } else {
@@ -322,7 +383,7 @@ unsafe extern "system" fn dialog(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
                 }
                 1
             }
-            WM_TIMER if wp.0 == SCAN_TIMER => {
+            SCAN_READY => {
                 poll_scan(hwnd);
                 1
             }
@@ -402,6 +463,10 @@ fn init_launcher() -> windows::core::Result<()> {
         class.style &= !CS_GLOBALCLASS;
         class.hInstance = GetModuleHandleW(None)?.into();
         class.lpszClassName = w!("RendererTestTool.Launcher");
+        if let Ok(icon) = LoadIconW(Some(class.hInstance), PCWSTR(1 as _)) {
+            class.hIcon = icon;
+            class.hIconSm = icon;
+        }
         if RegisterClassExW(&class) == 0 {
             return Err(Error::from_thread());
         }
@@ -466,6 +531,9 @@ mod tests {
             };
             let tx = begin();
             assert!(!enabled(IDOK.0));
+            tx.send(Backend::Software).unwrap();
+            poll_scan(hwnd);
+            assert_eq!(selected(hwnd), Some(Backend::Software));
             tx.send(Backend::D3d9).unwrap();
             poll_scan(hwnd);
             assert_eq!(selected(hwnd), Some(Backend::D3d9));
@@ -473,7 +541,7 @@ mod tests {
             tx.send(Backend::Vulkan).unwrap();
             drop(tx);
             poll_scan(hwnd);
-            assert_eq!(combo(hwnd, CB_GETCOUNT, 0, 0), 2);
+            assert_eq!(combo(hwnd, CB_GETCOUNT, 0, 0), 3);
             combo(hwnd, CB_SETCURSEL, 1, 0);
 
             let tx = begin();
@@ -486,10 +554,28 @@ mod tests {
 
             let tx = begin();
             tx.send(Backend::Software).unwrap();
+            poll_scan(hwnd);
+            assert!(enabled(IDOK.0) && !enabled(REFRESH));
+            // Confirm the only visible choice; later hardware must not steal it.
+            dialog(
+                hwnd,
+                WM_COMMAND,
+                WPARAM(((CBN_SELENDOK as usize) << 16) | API as usize),
+                LPARAM(0),
+            );
+            tx.send(Backend::Vulkan).unwrap();
+            tx.send(Backend::D3d12).unwrap();
             drop(tx);
             poll_scan(hwnd);
             assert_eq!(selected(hwnd), Some(Backend::Software));
-            assert!(enabled(IDOK.0));
+            assert_eq!(
+                [0, 1, 2].map(|i| backend_at(hwnd, i)),
+                [
+                    Some(Backend::D3d12),
+                    Some(Backend::Vulkan),
+                    Some(Backend::Software)
+                ]
+            );
 
             drop(begin());
             poll_scan(hwnd);
