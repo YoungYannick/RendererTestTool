@@ -1,6 +1,11 @@
 fn main() {
     println!("cargo:rerun-if-env-changed=APP_VERSION");
     println!("cargo:rerun-if-changed=assets/icons/icon.ico");
+    let version_string = std::env::var("APP_VERSION")
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_owned());
+    println!("cargo:rustc-env=RENDERER_TOOL_VERSION={version_string}");
 
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         #[cfg(windows)]
@@ -12,11 +17,6 @@ fn main() {
         res.set_icon("assets/icons/icon.ico");
         res.set_manifest_file("assets/windows/app.manifest");
         res.append_rc_content(include_str!("assets/windows/launcher.rc"));
-
-        let version_string = std::env::var("APP_VERSION")
-            .ok()
-            .filter(|value| !value.trim().is_empty())
-            .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_owned());
 
         let mut parts = [0_u16; 4];
         for (index, piece) in version_string.split('.').take(4).enumerate() {

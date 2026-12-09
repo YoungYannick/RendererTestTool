@@ -1,5 +1,8 @@
-#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+// Interactive shells use the executable's subsystem to decide whether to wait.
+#![cfg_attr(windows, windows_subsystem = "console")]
 
+#[cfg(any(windows, test))]
+mod cli;
 #[cfg(windows)]
 mod launcher;
 #[cfg(windows)]
@@ -13,6 +16,8 @@ mod preview;
 mod renderer;
 #[cfg(windows)]
 mod scene;
+#[cfg(windows)]
+mod terminal;
 #[cfg(windows)]
 mod ui_font;
 
@@ -81,64 +86,104 @@ fn load_icon_rgba() -> (Vec<u8>, u32, u32) {
 }
 
 #[cfg(windows)]
-fn run(args: &[String]) -> Result<(), String> {
-    match args.first().map(String::as_str) {
-        None => launcher::run().map_err(|e| e.to_string()),
-        Some("--list-backends") => {
+fn run(command: cli::Command) -> native::Result<()> {
+    use std::io::{self, Write};
+    let mut out = io::stdout();
+    match command {
+        cli::Command::Launcher => {
+            terminal::detach_private_console();
+            return launcher::run();
+        }
+        cli::Command::Help => writeln!(out, "{}", cli::help())?,
+        cli::Command::Version => writeln!(out, "RendererTestTool {}", cli::VERSION)?,
+        cli::Command::List => {
+            let mut found = false;
             for (api, result) in native::detect() {
                 match result {
-                    Ok(()) => println!("{}", api.argument()),
-                    Err(e) => eprintln!("{}: {e}", api.label()),
+                    Ok(()) => {
+                        writeln!(out, "{}", api.argument())?;
+                        found = true;
+                    }
+                    Err(e) => {
+                        let _ = writeln!(io::stderr(), "{}: {e}", api.label());
+                    }
                 }
             }
-            Ok(())
-        }
-        Some(mode @ ("--render" | "--smoke-test")) => {
-            let api = args
-                .get(1)
-                .and_then(|s| Backend::from_argument(s))
-                .ok_or_else(|| {
-                    format!(
-                        "Expected a render backend: {}",
-                        Backend::ALL.map(Backend::argument).join(", ")
-                    )
-                })?;
-            if mode == "--smoke-test" {
-                let mesh = scene::sample_mesh().map_err(|e| e.to_string())?;
-                return native::probe(api, Some(&mesh))
-                    .map_err(|e| format!("{}: {e}", api.label()));
+            if !found {
+                return Err("没有检测到可用的图形后端".into());
             }
-            let number = |name: &str, default: u32| -> Result<u32, String> {
-                let Some(i) = args.iter().position(|s| s == name) else {
-                    return Ok(default);
-                };
-                args.get(i + 1)
-                    .and_then(|s| s.parse().ok())
-                    .ok_or_else(|| format!("Invalid value for {name}"))
-            };
-            renderer::run_render_window(
-                api,
-                number("--width", 1024)?.clamp(400, 7680),
-                number("--height", 576)?.clamp(300, 4320),
-                number("--vsync", 1)? != 0,
-            )
-            .map_err(|e| format!("{}: {e}", api.label()))
         }
-        Some(other) => Err(format!("Unknown option: {other}")),
+        cli::Command::Smoke(api) => {
+            let id = api.argument();
+            let _ = writeln!(out, "正在测试 {id}（{}，隐藏窗口）…", api.label());
+            let _ = out.flush();
+            let started = std::time::Instant::now();
+            scene::sample_mesh()
+                .and_then(|mesh| native::probe(api, Some(&mesh)))
+                .map_err(|e| format!("FAIL {id}: {e}"))?;
+            writeln!(
+                out,
+                "PASS {id}：绘制、调整尺寸和切换垂直同步测试通过（{} ms）",
+                started.elapsed().as_millis()
+            )?;
+        }
+        cli::Command::Render {
+            backend,
+            width,
+            height,
+            vsync,
+        } => {
+            let _ = writeln!(
+                out,
+                "正在启动 {}：{width} × {height}，垂直同步{}",
+                backend.label(),
+                if vsync { "开启" } else { "关闭" }
+            );
+            renderer::run_render_window(backend, width, height, vsync)
+                .map_err(|e| format!("{} 渲染失败：{e}", backend.label()))?;
+        }
     }
+    Ok(())
 }
 
 #[cfg(windows)]
 fn main() -> std::process::ExitCode {
-    let args: Vec<_> = std::env::args().skip(1).collect();
-    match run(&args) {
-        Ok(()) => std::process::ExitCode::SUCCESS,
+    use std::{
+        io::{self, Write},
+        process::ExitCode,
+    };
+    let args: Vec<_> = std::env::args_os()
+        .skip(1)
+        .map(|s| s.to_string_lossy().into_owned())
+        .collect();
+    let command = match cli::parse(&args) {
+        Ok(command) => command,
         Err(e) => {
-            eprintln!("{e}");
-            if args.is_empty() || args.first().is_some_and(|s| s == "--render") {
-                launcher::show_error(&e);
+            let _ = writeln!(
+                io::stderr(),
+                "参数错误：{e}\n运行 RendererTestTool.exe --help 查看用法"
+            );
+            return ExitCode::from(2);
+        }
+    };
+    let gui_error = matches!(command, cli::Command::Launcher)
+        || (matches!(command, cli::Command::Render { .. })
+            && std::env::var_os(launcher::GUI_RENDER_ENV).as_deref()
+                == Some(std::ffi::OsStr::new("1")));
+    match run(command) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e)
+            if e.downcast_ref::<io::Error>()
+                .is_some_and(|e| e.kind() == io::ErrorKind::BrokenPipe) =>
+        {
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            let _ = writeln!(io::stderr(), "{e}");
+            if gui_error {
+                launcher::show_error(&e.to_string());
             }
-            std::process::ExitCode::FAILURE
+            ExitCode::FAILURE
         }
     }
 }

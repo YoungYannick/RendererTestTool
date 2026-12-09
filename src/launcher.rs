@@ -29,6 +29,9 @@ use windows::{
 
 mod fields;
 
+// Only render windows started by the graphical launcher should use a modal error dialog.
+pub(super) const GUI_RENDER_ENV: &str = "RENDERER_TEST_TOOL_GUI_RENDER";
+
 // Control IDs from assets/windows/launcher.rc.
 const API: i32 = 101;
 const REFRESH: i32 = 102;
@@ -252,6 +255,7 @@ fn launch(hwnd: HWND) -> native::Result<()> {
             Ok(v)
         };
         Command::new(std::env::current_exe()?)
+            .env(GUI_RENDER_ENV, "1")
             .args([
                 "--render",
                 api.argument(),

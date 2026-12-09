@@ -8,24 +8,32 @@ Direct3D 9/10/11/12 各用对应的系统运行库，优先使用硬件；OpenGL
 ## 运行
 ### 命令行参数
 
-| 参数 | 说明 |
-| --- | --- |
-| `--render <后端>` | 直接渲染。可选 `d3d9`、`d3d10`、`d3d11`、`d3d12`、`opengl`（或 `gl`）、`vulkan`、`software` |
-| `--width`、`--height` | 默认 1024 × 576；宽 400–7680，高 300–4320 |
-| `--vsync` | `0` 关闭，`1` 开启；命令行默认开启，主窗口默认关闭 |
-| `--list-backends` | 每行输出一个通过探测的后端，失败原因写入标准错误 |
-| `--smoke-test <后端>` | 在隐藏窗口绘制三角形，调整尺寸后绘制高细节 `Globe map3`，覆盖顶点缓冲扩容和 VSync 切换；失败返回非零退出码 |
+| 参数                          | 说明                                                                                          |
+|-----------------------------|---------------------------------------------------------------------------------------------|
+| 无参数                         | 打开图形启动器                                                                                     |
+| `--help`、`-h`               | 输出工具用途、所有参数、支持的后端和示例；也可用 `--render --help`                                                  |
+| `--version`、`--v`、`-V`、`-v` | 输出程序版本，与该 exe 的产品版本一致                                                                       |
+| `--render <后端>`             | 直接渲染。可选 `d3d9`、`d3d10`、`d3d11`、`d3d12`、`opengl`（或 `gl`）、`vulkan`、`software`                 |
+| `--width`、`--height`        | 默认 1024 × 576；宽 400–7680，高 300–4320                                                         |
+| `--vsync`                   | `0` 关闭，`1` 开启；命令行和主窗口均默认关闭                                                                  |
+| `--list-backends`           | 每行输出一个通过探测的后端，失败原因写入标准错误                                                                    |
+| `--smoke-test <后端>`         | 在隐藏窗口绘制三角形，调整尺寸后绘制高细节 `Globe map3` 并切换 VSync。开始时显示后端，通过时输出 `PASS` 和耗时，失败时向标准错误输出 `FAIL` 和原因 |
 
 ```powershell
-# 打包版：在 exe 所在目录运行，按实际文件名替换 RendererTestTool.exe
-.\RendererTestTool.exe --render d3d11 --width 1024 --height 576 --vsync 0
+# 打包版
+.\RendererTestTool.exe --help
+.\RendererTestTool.exe --v
+.\RendererTestTool.exe --render d3d11
 .\RendererTestTool.exe --render software --width 1024 --height 576 --vsync 0
+.\RendererTestTool.exe --smoke-test d3d12
 
-# 源码版：在项目根目录运行，只有 Cargo 需要单独的 -- 分隔参数
+# 源码版
 cargo run -- --render d3d11 --width 1024 --height 576 --vsync 0
 ```
 
-渲染中可切换 VSync：`software` 开启时等待 Windows 桌面合成器；无法等待或 WGL 不支持切换时显示 `VSync Driver`。Vulkan 仅支持 FIFO 时保持开启
+`--width`、`--height` 和 `--vsync` 只用于 `--render`，支持 `--width 1280` 或 `--width=1280` 两种写法。未知参数、缺少值、重复选项或数值越界都会报错
+
+退出码：`0` 成功，`1` 运行失败，`2` 参数错误
 
 
 ## 构建、打包与测试
@@ -75,7 +83,9 @@ RendererTestTool/
 │   │   ├── opengl.rs            # 基于 WGL 的 OpenGL 渲染后端
 │   │   ├── software.rs          # CPU 三角形光栅化和 GDI 显示
 │   │   └── vulkan.rs            # 基于 ash 的 Vulkan 渲染后端
-│   ├── main.rs                  # 程序入口和命令行参数解析
+│   ├── main.rs                  # 程序入口和命令执行
+│   ├── cli.rs                   # 命令行参数解析、帮助与版本
+│   ├── terminal.rs              # 双击启动时释放旧版 Windows 分配的独立控制台
 │   ├── launcher.rs              # 主窗口交互、主题和后端列表刷新
 │   ├── placement.rs             # 分配和回收渲染窗口的初始位置
 │   ├── renderer.rs              # 渲染窗口的事件、输入和绘制循环
