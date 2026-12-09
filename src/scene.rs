@@ -10,6 +10,92 @@ const PANEL_MARGIN: f32 = 16.0;
 pub(super) const PANEL_W: f32 = 204.0;
 const PANEL_ROW_H: f32 = 26.0;
 const PANEL_H: f32 = 160.0;
+const CONTROL_H: f32 = 22.0;
+const CONTROL_GAP: f32 = 4.0;
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum SettingsView {
+    #[default]
+    Hidden,
+    Expanded,
+    ShapeMenu,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct HudRect {
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+}
+
+impl HudRect {
+    pub(super) fn contains(self, x: f32, y: f32) -> bool {
+        (self.x..self.x + self.w).contains(&x) && (self.y..self.y + self.h).contains(&y)
+    }
+}
+
+pub(super) fn panel_buttons(left: f32, top: f32) -> [HudRect; 2] {
+    let w = (PANEL_W - CONTROL_GAP) * 0.5;
+    let y = panel_row_y(top, 4) + 32.;
+    [left, left + w + CONTROL_GAP].map(|x| HudRect {
+        x,
+        y,
+        w,
+        h: CONTROL_H,
+    })
+}
+
+pub(super) struct ShapeMenuLayout {
+    bounds: HudRect,
+    columns: usize,
+    rows: usize,
+}
+
+impl ShapeMenuLayout {
+    pub(super) fn new(width: f32, height: f32) -> Self {
+        const COLUMN_W: f32 = 120.;
+        let bottom = panel_top(height) - CONTROL_GAP;
+        let available_w = (width - 2. * PANEL_MARGIN).max(1.);
+        let max_rows = (((bottom - CONTROL_GAP) / CONTROL_H) as usize).max(1);
+        let max_columns = ((available_w / COLUMN_W) as usize).max(1);
+        let columns = SHAPES.len().div_ceil(max_rows).min(max_columns);
+        let rows = SHAPES.len().div_ceil(columns);
+        let w = (columns as f32 * COLUMN_W).max(PANEL_W).min(available_w);
+        let h = rows as f32 * CONTROL_H;
+        let bounds = HudRect {
+            x: width - PANEL_MARGIN - w,
+            y: (bottom - h).max(CONTROL_GAP),
+            w,
+            h,
+        };
+        Self {
+            bounds,
+            columns,
+            rows,
+        }
+    }
+
+    fn cell(&self, index: usize) -> HudRect {
+        let w = self.bounds.w / self.columns as f32;
+        HudRect {
+            x: self.bounds.x + (index / self.rows) as f32 * w,
+            y: self.bounds.y + (index % self.rows) as f32 * CONTROL_H,
+            w,
+            h: CONTROL_H,
+        }
+    }
+
+    pub(super) fn shape_at(&self, x: f32, y: f32) -> Option<Shape> {
+        SHAPES
+            .iter()
+            .copied()
+            .enumerate()
+            .find(|(i, _)| self.cell(*i).contains(x, y))
+            .map(|(_, shape)| shape)
+    }
+}
+
 fn to_clip_position(x: f32, y: f32, width: f32, height: f32) -> [f32; 2] {
     let center_x = width * 0.5;
     let center_y = height * 0.5;
@@ -68,7 +154,7 @@ struct HudState {
     reverse: bool,
     speed: f32,
     shape: Shape,
-    dropdown_open: bool,
+    settings: SettingsView,
     speed_label: String,
     fps: u32,
 }
@@ -92,7 +178,7 @@ pub(super) fn make_vertices(
     reverse: bool,
     speed: f32,
     shape: Shape,
-    dropdown_open: bool,
+    settings: SettingsView,
     speed_label: &str,
     fps: f32,
 ) -> RenderResult<Vec<Vertex>> {
@@ -122,7 +208,7 @@ pub(super) fn make_vertices(
         reverse,
         speed,
         shape,
-        dropdown_open,
+        settings,
         speed_label: speed_label.to_owned(),
         fps: fps.round() as u32,
     };
@@ -144,7 +230,7 @@ fn paint_hud(vertices: &mut Vec<Vertex>, font: &UiFont, state: &HudState) {
         reverse,
         speed,
         shape,
-        dropdown_open,
+        settings,
         ref speed_label,
         fps,
     } = *state;
@@ -175,6 +261,39 @@ fn paint_hud(vertices: &mut Vec<Vertex>, font: &UiFont, state: &HudState) {
     }
     let left = panel_left(width);
     let top = panel_top(height);
+    let [reset, toggle] = panel_buttons(left, top);
+    let box_control = |out: &mut Vec<Vertex>, rect: HudRect| {
+        add_rect(
+            out, rect.x, rect.y, rect.w, rect.h, width, height, 0., stroke,
+        );
+        add_rect(
+            out,
+            rect.x + 1.,
+            rect.y + 1.,
+            rect.w - 2.,
+            rect.h - 2.,
+            width,
+            height,
+            0.,
+            fill,
+        );
+    };
+    let button = |out: &mut Vec<Vertex>, rect: HudRect, label: &str| {
+        box_control(out, rect);
+        font.draw(
+            out,
+            label,
+            rect.x + (rect.w - font.width(label)) * 0.5,
+            rect.y + rect.h * 0.5,
+            ink,
+            canvas,
+        );
+    };
+    if settings == SettingsView::Hidden {
+        button(vertices, toggle, "Show settings");
+        return;
+    }
+
     add_rect(
         vertices,
         left - 5.,
@@ -188,21 +307,15 @@ fn paint_hud(vertices: &mut Vec<Vertex>, font: &UiFont, state: &HudState) {
     );
 
     let dropdown_y = panel_row_y(top, 0);
-    let box_control = |out: &mut Vec<Vertex>, y: f32| {
-        add_rect(out, left, y, PANEL_W, 22., width, height, 0., stroke);
-        add_rect(
-            out,
-            left + 1.,
-            y + 1.,
-            PANEL_W - 2.,
-            20.,
-            width,
-            height,
-            0.,
-            fill,
-        );
-    };
-    box_control(vertices, dropdown_y);
+    box_control(
+        vertices,
+        HudRect {
+            x: left,
+            y: dropdown_y,
+            w: PANEL_W,
+            h: CONTROL_H,
+        },
+    );
     font.draw(
         vertices,
         shape.label(),
@@ -317,56 +430,47 @@ fn paint_hud(vertices: &mut Vec<Vertex>, font: &UiFont, state: &HudState) {
         ink,
     );
 
-    let reset_row_y = panel_row_y(top, 4) + 32.0;
-    box_control(vertices, reset_row_y);
-    font.draw(
-        vertices,
-        "Reset",
-        left + (PANEL_W - font.width("Reset")) * 0.5,
-        reset_row_y + 11.,
-        ink,
-        canvas,
-    );
-    if dropdown_open {
-        let y = shape_menu_top(height);
-        add_rect(
-            vertices,
-            left,
-            y,
-            PANEL_W,
-            SHAPES.len() as f32 * 22.,
-            width,
-            height,
-            0.,
-            stroke,
-        );
-        add_rect(
-            vertices,
-            left + 1.,
-            y + 1.,
-            PANEL_W - 2.,
-            SHAPES.len() as f32 * 22. - 2.,
-            width,
-            height,
-            0.,
-            fill,
-        );
+    button(vertices, reset, "Reset");
+    button(vertices, toggle, "Hide settings");
+    if settings == SettingsView::ShapeMenu {
+        let menu = ShapeMenuLayout::new(width, height);
+        box_control(vertices, menu.bounds);
         for (i, option) in SHAPES.iter().enumerate() {
-            let row = y + i as f32 * 22.;
+            let cell = menu.cell(i);
+            if i > 0 && i % menu.rows == 0 {
+                add_rect(
+                    vertices,
+                    cell.x,
+                    cell.y + 1.,
+                    1.,
+                    menu.bounds.h - 2.,
+                    width,
+                    height,
+                    0.,
+                    stroke,
+                );
+            }
             if *option == shape {
                 add_rect(
                     vertices,
-                    left + 2.,
-                    row + 1.,
-                    PANEL_W - 4.,
-                    20.,
+                    cell.x + 2.,
+                    cell.y + 1.,
+                    cell.w - 4.,
+                    cell.h - 2.,
                     width,
                     height,
                     0.,
                     [0.21, 0.23, 0.25, 1.],
                 );
             }
-            font.draw(vertices, option.label(), left + 8., row + 11., ink, canvas);
+            font.draw(
+                vertices,
+                option.label(),
+                cell.x + 8.,
+                cell.y + cell.h * 0.5,
+                ink,
+                canvas,
+            );
         }
     }
 }
@@ -384,14 +488,10 @@ pub(crate) fn sample_mesh() -> RenderResult<Vec<Vertex>> {
         true,
         0.1,
         Shape::GlobeMap3,
-        false,
+        SettingsView::Expanded,
         "Speed 0.10",
         60.,
     )
-}
-
-pub(super) fn shape_menu_top(height: f32) -> f32 {
-    (panel_top(height) - SHAPES.len() as f32 * 22.).max(0.)
 }
 
 pub(super) fn panel_left(width: f32) -> f32 {
@@ -524,8 +624,13 @@ impl Quat {
 pub(super) enum Shape {
     Triangle,
     Square,
+    Pentagon,
+    Hexagon,
+    Star,
+    Tetrahedron,
     Cube,
     Octahedron,
+    Dodecahedron,
     Icosahedron,
     Geodesic1,
     Geodesic2,
@@ -534,11 +639,16 @@ pub(super) enum Shape {
     GlobeMap3,
 }
 
-pub(super) const SHAPES: [Shape; 10] = [
+pub(super) const SHAPES: [Shape; 15] = [
     Shape::Triangle,
     Shape::Square,
+    Shape::Pentagon,
+    Shape::Hexagon,
+    Shape::Star,
+    Shape::Tetrahedron,
     Shape::Cube,
     Shape::Octahedron,
+    Shape::Dodecahedron,
     Shape::Icosahedron,
     Shape::Geodesic1,
     Shape::Geodesic2,
@@ -552,8 +662,13 @@ impl Shape {
         match self {
             Shape::Triangle => "Triangle",
             Shape::Square => "Square",
+            Shape::Pentagon => "Pentagon",
+            Shape::Hexagon => "Hexagon",
+            Shape::Star => "Star",
+            Shape::Tetrahedron => "Tetrahedron",
             Shape::Cube => "Cube",
             Shape::Octahedron => "Octahedron",
+            Shape::Dodecahedron => "Dodecahedron",
             Shape::Icosahedron => "Icosahedron",
             Shape::Geodesic1 => "Geodesic 1",
             Shape::Geodesic2 => "Geodesic 2",
@@ -564,7 +679,10 @@ impl Shape {
     }
 
     fn is_flat(self) -> bool {
-        matches!(self, Shape::Triangle | Shape::Square)
+        matches!(
+            self,
+            Shape::Triangle | Shape::Square | Shape::Pentagon | Shape::Hexagon | Shape::Star
+        )
     }
 }
 
@@ -671,6 +789,18 @@ fn icosahedron_geometry(level: usize) -> (Vec<[f32; 3]>, Vec<(usize, usize)>) {
     (points, edges)
 }
 
+fn regular_polygon(sides: usize, radius: f32) -> (Vec<[f32; 3]>, Vec<(usize, usize)>) {
+    let points = (0..sides)
+        .map(|i| {
+            let angle =
+                -std::f32::consts::FRAC_PI_2 + i as f32 * std::f32::consts::TAU / sides as f32;
+            [angle.cos() * radius, angle.sin() * radius, 0.0]
+        })
+        .collect();
+    let edges = (0..sides).map(|i| (i, (i + 1) % sides)).collect();
+    (points, edges)
+}
+
 fn polyhedron_geometry(shape: Shape) -> (Vec<[f32; 3]>, Vec<(usize, usize)>) {
     match shape {
         Shape::Triangle => (
@@ -686,6 +816,31 @@ fn polyhedron_geometry(shape: Shape) -> (Vec<[f32; 3]>, Vec<(usize, usize)>) {
             ],
             vec![(0, 1), (1, 2), (2, 3), (3, 0)],
         ),
+        Shape::Pentagon => regular_polygon(5, 0.8),
+        Shape::Hexagon => regular_polygon(6, 0.8),
+        Shape::Star => {
+            let points = (0..10)
+                .map(|i| {
+                    let radius = if i % 2 == 0 { 0.85 } else { 0.34 };
+                    let angle =
+                        -std::f32::consts::FRAC_PI_2 + i as f32 * std::f32::consts::PI / 5.0;
+                    [angle.cos() * radius, angle.sin() * radius, 0.0]
+                })
+                .collect();
+            let edges = (0..10).map(|i| (i, (i + 1) % 10)).collect();
+            (points, edges)
+        }
+        Shape::Tetrahedron => {
+            let norm = 3.0_f32.sqrt();
+            let points = vec![
+                [1.0 / norm, 1.0 / norm, 1.0 / norm],
+                [1.0 / norm, -1.0 / norm, -1.0 / norm],
+                [-1.0 / norm, 1.0 / norm, -1.0 / norm],
+                [-1.0 / norm, -1.0 / norm, 1.0 / norm],
+            ];
+            let edges = vec![(0, 1), (0, 2), (0, 3), (1, 2), (1, 3), (2, 3)];
+            (points, edges)
+        }
         Shape::Cube => {
             let mut points = Vec::new();
             for &x in &[-1.0_f32, 1.0] {
@@ -731,6 +886,53 @@ fn polyhedron_geometry(shape: Shape) -> (Vec<[f32; 3]>, Vec<(usize, usize)>) {
                         && points[a][2] == -points[b][2];
                     if !opposite {
                         edges.push((a, b));
+                    }
+                }
+            }
+            (points, edges)
+        }
+        Shape::Dodecahedron => {
+            const PHI: f32 = 1.618_034;
+            let inv = 1.0 / PHI;
+            let mut points = Vec::new();
+            for &x in &[-1.0_f32, 1.0] {
+                for &y in &[-1.0_f32, 1.0] {
+                    for &z in &[-1.0_f32, 1.0] {
+                        points.push([x, y, z]);
+                    }
+                }
+            }
+            for &y in &[-1.0_f32, 1.0] {
+                for &z in &[-1.0_f32, 1.0] {
+                    points.push([0.0, y * inv, z * PHI]);
+                }
+            }
+            for &x in &[-1.0_f32, 1.0] {
+                for &z in &[-1.0_f32, 1.0] {
+                    points.push([x * inv, z * PHI, 0.0]);
+                }
+            }
+            for &x in &[-1.0_f32, 1.0] {
+                for &y in &[-1.0_f32, 1.0] {
+                    points.push([x * PHI, 0.0, y * inv]);
+                }
+            }
+            let norm = 3.0_f32.sqrt();
+            let points: Vec<[f32; 3]> = points
+                .into_iter()
+                .map(|p| [p[0] / norm, p[1] / norm, p[2] / norm])
+                .collect();
+            let mut min_edge = f32::MAX;
+            for i in 0..points.len() {
+                for j in (i + 1)..points.len() {
+                    min_edge = min_edge.min(dist3(points[i], points[j]));
+                }
+            }
+            let mut edges = Vec::new();
+            for i in 0..points.len() {
+                for j in (i + 1)..points.len() {
+                    if dist3(points[i], points[j]) <= min_edge * 1.05 {
+                        edges.push((i, j));
                     }
                 }
             }

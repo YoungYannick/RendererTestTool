@@ -39,7 +39,7 @@ struct RenderWindowApp {
     drag: Option<(f32, f32)>,
     speed_drag: bool,
     speed_input: Option<String>,
-    dropdown: bool,
+    settings: SettingsView,
     vsync: bool,
     spin: bool,
     reverse: bool,
@@ -54,6 +54,41 @@ struct RenderWindowApp {
 }
 
 impl RenderWindowApp {
+    fn new(backend: Backend, initial_size: (u32, u32), vsync: bool) -> Self {
+        let now = Instant::now();
+        Self {
+            backend,
+            initial_size,
+            gpu: None,
+            hud: HudCache::default(),
+            window: None,
+            configured_size: SurfaceSize::new(0, 0),
+            configured_vsync: vsync,
+            error: None,
+            assigned: None,
+            moved: false,
+            started: now,
+            occluded: false,
+            retry: None,
+            cursor: None,
+            drag: None,
+            speed_drag: false,
+            speed_input: None,
+            settings: SettingsView::default(),
+            vsync,
+            spin: true,
+            reverse: true,
+            speed: 0.10,
+            yaw: INITIAL_YAW,
+            pitch: INITIAL_PITCH,
+            shape: Shape::Icosahedron,
+            tick: now,
+            fps_start: now,
+            frames: 0,
+            fps: 0.,
+        }
+    }
+
     fn open(&mut self, event_loop: &ActiveEventLoop) -> native::Result<()> {
         let pos = placement::register_window_position();
         self.assigned = Some(pos);
@@ -128,7 +163,7 @@ impl RenderWindowApp {
             self.reverse,
             self.speed,
             self.shape,
-            self.dropdown,
+            self.settings,
             &label,
             self.fps,
         )?;
@@ -146,20 +181,37 @@ impl RenderWindowApp {
     fn click(&mut self, x: f32, y: f32, size: LogicalSize<f32>) {
         let left = panel_left(size.width);
         let top = panel_top(size.height);
+        let [reset, toggle] = panel_buttons(left, top);
+        if toggle.contains(x, y) {
+            self.settings = match self.settings {
+                SettingsView::Hidden => SettingsView::Expanded,
+                _ => SettingsView::Hidden,
+            };
+            self.speed_input = None;
+            self.speed_drag = false;
+            self.drag = None;
+            return;
+        }
+        match self.settings {
+            SettingsView::Hidden => {
+                self.drag = Some((x, y));
+                return;
+            }
+            SettingsView::ShapeMenu => {
+                if let Some(shape) = ShapeMenuLayout::new(size.width, size.height).shape_at(x, y) {
+                    self.shape = shape;
+                }
+                self.settings = SettingsView::Expanded;
+                return;
+            }
+            SettingsView::Expanded => (),
+        }
         let row = |n| panel_row_y(top, n);
         let in_panel = (left..=left + PANEL_W).contains(&x);
         let hit = |n| in_panel && (row(n)..=row(n) + 22.).contains(&y);
-        if self.dropdown {
-            let menu_top = shape_menu_top(size.height);
-            if in_panel && y >= menu_top {
-                let index = ((y - menu_top) / 22.).floor() as usize;
-                if let Some(shape) = SHAPES.get(index) {
-                    self.shape = *shape;
-                }
-            }
-            self.dropdown = false;
-        } else if hit(0) {
-            self.dropdown = true;
+        if hit(0) {
+            self.settings = SettingsView::ShapeMenu;
+            self.speed_input = None;
         } else if hit(1) {
             self.vsync = !self.vsync;
         } else if hit(2) {
@@ -172,7 +224,7 @@ impl RenderWindowApp {
             self.speed_input = None;
             self.speed_drag = true;
             self.speed = speed_from_x(x, left + 24., PANEL_W - 24.);
-        } else if in_panel && (row(4) + 32. ..=row(4) + 54.).contains(&y) {
+        } else if reset.contains(x, y) {
             self.yaw = INITIAL_YAW;
             self.pitch = INITIAL_PITCH;
         } else {
@@ -315,42 +367,54 @@ pub fn run_render_window(
     vsync: bool,
 ) -> Result<(), String> {
     let events = EventLoop::new().map_err(|e| e.to_string())?;
-    let now = Instant::now();
-    let mut app = RenderWindowApp {
-        backend,
-        initial_size: (width, height),
-        gpu: None,
-        hud: HudCache::default(),
-        window: None,
-        configured_size: SurfaceSize::new(0, 0),
-        configured_vsync: vsync,
-        error: None,
-        assigned: None,
-        moved: false,
-        started: now,
-        occluded: false,
-        retry: None,
-        cursor: None,
-        drag: None,
-        speed_drag: false,
-        speed_input: None,
-        dropdown: false,
-        vsync,
-        spin: true,
-        reverse: true,
-        speed: 0.10,
-        yaw: INITIAL_YAW,
-        pitch: INITIAL_PITCH,
-        shape: Shape::Geodesic2,
-        tick: now,
-        fps_start: now,
-        frames: 0,
-        fps: 0.,
-    };
+    let mut app = RenderWindowApp::new(backend, (width, height), vsync);
     let result = events.run_app(&mut app);
     if app.assigned.is_some() {
         placement::unregister_window(std::process::id());
     }
     result.map_err(|e| e.to_string())?;
     app.error.map_or(Ok(()), Err)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_toggle_preserves_values_and_releases_hidden_controls() {
+        let mut app = RenderWindowApp::new(Backend::Software, (400, 300), false);
+        let size = LogicalSize::new(400., 300.);
+        let reset = |app: &mut RenderWindowApp| app.click(230., 271., size);
+        let toggle = |app: &mut RenderWindowApp| app.click(330., 271., size);
+
+        app.yaw = 0.;
+        reset(&mut app);
+        assert_eq!(app.yaw, 0.);
+        assert_eq!(app.drag, Some((230., 271.)));
+        toggle(&mut app);
+        assert!(app.settings == SettingsView::Expanded);
+        assert!(app.drag.is_none());
+        app.click(230., 160., size); // VSync
+        assert!(app.vsync);
+        reset(&mut app);
+        assert_eq!(app.yaw, INITIAL_YAW);
+        app.click(230., 237., size); // speed editor
+        assert!(app.speed_input.is_some());
+        toggle(&mut app);
+        assert!(app.settings == SettingsView::Hidden && app.speed_input.is_none());
+        app.click(230., 160., size);
+        assert!(app.vsync && app.drag.is_some());
+        toggle(&mut app);
+
+        // Open at full size, then click the last shape after shrinking the window.
+        app.click(900., 410., LogicalSize::new(1024., 576.));
+        assert!(app.settings == SettingsView::ShapeMenu);
+        app.click(330., 109., size);
+        assert!(app.settings == SettingsView::Expanded && app.shape == Shape::GlobeMap3);
+        app.click(230., 135., size);
+        toggle(&mut app);
+        assert!(app.settings == SettingsView::Hidden);
+        toggle(&mut app);
+        assert!(app.settings == SettingsView::Expanded && app.shape == Shape::GlobeMap3);
+    }
 }

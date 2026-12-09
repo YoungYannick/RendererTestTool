@@ -1,5 +1,16 @@
 use super::*;
-use crate::scene::{HudCache, Quat, SHAPES, Shape, make_vertices};
+use crate::scene::{
+    HudCache, Quat, SHAPES, SettingsView, Shape, ShapeMenuLayout, make_vertices, panel_top,
+};
+
+fn save_frame(name: &str, frame: &Frame) {
+    let w = frame.size.width;
+    let image = image::RgbImage::from_fn(w, frame.size.height, |x, y| {
+        let [b, g, r, _] = frame.pixels[(y * w + x) as usize].to_le_bytes();
+        image::Rgb([r, g, b])
+    });
+    crate::preview::save(name, &image);
+}
 
 #[test]
 fn clipped_quad_blends_shared_edges_once() {
@@ -68,7 +79,7 @@ fn third_globe_draws_distinct_detail_in_the_cpu_frame() {
             true,
             0.1,
             shape,
-            false,
+            SettingsView::Expanded,
             "Speed 0.10",
             60.,
         )
@@ -91,9 +102,59 @@ fn third_globe_draws_distinct_detail_in_the_cpu_frame() {
         changed > 100,
         "no distinct map3 outlines in the globe region"
     );
-    let image = image::RgbImage::from_fn(w, h, |x, y| {
-        let [b, g, r, _] = frame.pixels[(y * w + x) as usize].to_le_bytes();
-        image::Rgb([r, g, b])
-    });
-    crate::preview::save("software-map3.png", &image);
+    save_frame("software-map3.png", &frame);
+}
+
+#[test]
+fn small_window_draws_each_shape_label_in_its_clickable_area() {
+    let (w, h) = (400, 300);
+    let mut frame = Frame::new(w, h).unwrap();
+    let mut hud = HudCache::default();
+    for (settings, preview) in [
+        (SettingsView::Hidden, "settings-hidden.png"),
+        (SettingsView::ShapeMenu, "settings-shapes.png"),
+    ] {
+        let vertices = make_vertices(
+            &mut hud,
+            1.,
+            w as f32,
+            h as f32,
+            Quat::from_axis_angle([0., 1., 0.], -1.7),
+            0.,
+            Some(false),
+            true,
+            true,
+            0.1,
+            Shape::Icosahedron,
+            settings,
+            "Speed 0.10",
+            60.,
+        )
+        .unwrap();
+        frame.rasterize(&vertices);
+        save_frame(preview, &frame);
+
+        // The reset button and the settings button have the same border when both are visible.
+        let border = |x: usize| frame.pixels[271 * w as usize + x];
+        assert_eq!(border(180) == border(284), settings != SettingsView::Hidden);
+    }
+
+    let menu = ShapeMenuLayout::new(w as f32, h as f32);
+    let mut ink = [0; SHAPES.len()];
+    for y in 0..panel_top(h as f32) as u32 {
+        for x in 0..w {
+            // Labels are brighter than the menu background, selection and dividers.
+            if frame.pixels[(y * w + x) as usize] & 0xff > 160
+                && let Some(shape) = menu.shape_at(x as f32 + 0.5, y as f32 + 0.5)
+            {
+                ink[SHAPES.iter().position(|s| *s == shape).unwrap()] += 1;
+            }
+        }
+    }
+    for (i, pixels) in ink.iter().enumerate() {
+        assert!(
+            *pixels > 15,
+            "shape {i} has only {pixels} bright label pixels"
+        );
+    }
 }
