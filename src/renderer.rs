@@ -366,7 +366,7 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
         self.surface.configure(&self.device, &self.config);
     }
 
-    fn render(&mut self, window: &Window, fps: f32, rotation: Quat, spin: bool, reverse: bool, speed: f32, shape: Shape, dropdown_open: bool, speed_label: &str) {
+    fn render(&mut self, window: &Window, fps: f32, rotation: Quat, flat_angle: f32, spin: bool, reverse: bool, speed: f32, shape: Shape, dropdown_open: bool, speed_label: &str) {
         let frame = match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(frame)
             | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => frame,
@@ -385,6 +385,7 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
             logical_size.width.max(1.0),
             logical_size.height.max(1.0),
             rotation,
+            flat_angle,
             self.vsync,
             spin,
             reverse,
@@ -540,6 +541,7 @@ fn make_vertices(
     width: f32,
     height: f32,
     rotation: Quat,
+    flat_angle: f32,
     vsync: bool,
     spin: bool,
     reverse: bool,
@@ -557,7 +559,12 @@ fn make_vertices(
         draw_globe(&mut vertices, width, height, rotation, globe_data(shape));
     } else {
         let (points, edges) = polyhedron_geometry(shape);
-        draw_polyhedron(&mut vertices, width, height, rotation, &points, &edges);
+        let poly_rotation = if shape.is_flat() {
+            Quat::from_axis_angle([0.0, 0.0, 1.0], flat_angle)
+        } else {
+            rotation
+        };
+        draw_polyhedron(&mut vertices, width, height, poly_rotation, &points, &edges);
     }
 
     let fps_text = format!("FPS {}", fps.round() as u32);
@@ -748,6 +755,10 @@ impl Shape {
 
     fn is_globe(self) -> bool {
         matches!(self, Shape::GlobeMap1 | Shape::GlobeMap2)
+    }
+
+    fn is_flat(self) -> bool {
+        matches!(self, Shape::Triangle | Shape::Square)
     }
 }
 
@@ -1552,10 +1563,10 @@ fn render_loop(
     let mut yaw = -105.0_f32.to_radians();
     let mut pitch = 30.0_f32.to_radians();
     let mut spin = true;
-    let mut reverse = false;
+    let mut reverse = true;
     let mut shape = Shape::Geodesic2;
     let mut dropdown_open = false;
-    let mut speed = 1_f32;
+    let mut speed = 0.10_f32;
     let mut speed_input: Option<String> = None;
     let mut last_tick = Instant::now();
 
@@ -1602,7 +1613,18 @@ fn render_loop(
         };
         let rotation = Quat::from_axis_angle([1.0, 0.0, 0.0], pitch)
             .multiply(Quat::from_axis_angle([0.0, 1.0, 0.0], yaw));
-        gpu.render(&window, fps, rotation, spin, reverse, speed, shape, dropdown_open, &speed_label);
+        gpu.render(
+            &window,
+            fps,
+            rotation,
+            -(yaw + 105.0_f32.to_radians()),
+            spin,
+            reverse,
+            speed,
+            shape,
+            dropdown_open,
+            &speed_label,
+        );
 
         frame_count += 1;
         let elapsed = fps_start.elapsed().as_secs_f32();
