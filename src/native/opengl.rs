@@ -439,7 +439,7 @@ mod tests {
     }
 
     fn check_rotated_edge(gpu: &OpenGl) -> Result<()> {
-        super::super::geometry::tests::check_quarter_turn(|mesh| unsafe {
+        super::super::geometry::tests::check_model_lines(|mesh| unsafe {
             gpu.draw_back_buffer(mesh)?;
             let mut pixels = vec![0u8; 96 * 64];
             type Read = unsafe extern "system" fn(i32, i32, i32, i32, u32, u32, *mut c_void);

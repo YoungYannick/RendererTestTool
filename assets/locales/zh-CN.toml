@@ -14,6 +14,7 @@ refresh = "刷新(&R)"
 width = "宽度(&W)"
 height = "高度(&H)"
 vsync = "垂直同步(&V)"
+aa = "抗锯齿(&A)"
 topmost = "窗口置顶(&T)"
 launch = "启动渲染(&L)"
 language = "语言(&A)"
@@ -41,6 +42,8 @@ reset = "重置"
 vsync_on = "垂直同步：开"
 vsync_off = "垂直同步：关"
 vsync_driver = "垂直同步：由驱动控制"
+aa_on = "抗锯齿：开"
+aa_off = "抗锯齿：关"
 spin_on = "自动旋转：开"
 spin_off = "自动旋转：关"
 reverse_on = "反向旋转：开"
@@ -90,6 +93,7 @@ help = """RendererTestTool {version} — Windows 图形后端测试工具
       --width <整数>          窗口宽度：400–7680，默认 {width}
       --height <整数>         窗口高度：300–4320，默认 {height}
       --vsync <0|1>           垂直同步：0 关闭（默认），1 开启
+      --aa <0|1>              线条抗锯齿：1 开启（默认），0 关闭
 
   --smoke-test <后端>         在隐藏窗口中测试绘制、调整尺寸和切换垂直同步
                               输出 PASS（通过）或 FAIL（失败）
@@ -127,7 +131,7 @@ gpu_enumeration_error = "无法枚举硬件显卡：{error}"
 smoke_start = "正在测试 {id}（{backend}，隐藏窗口）…"
 smoke_fail = "FAIL {id}: 测试失败：{error}"
 smoke_pass = "PASS {id}：绘制、调整尺寸和切换垂直同步测试通过（{ms} 毫秒）"
-render_start = "正在启动 {backend}：{width} × {height}，垂直同步{vsync}"
+render_start = "正在启动 {backend}：{width} × {height}，垂直同步{vsync}，抗锯齿{aa}"
 render_failed = "{backend} 渲染失败：{error}"
 on = "开启"
 off = "关闭"

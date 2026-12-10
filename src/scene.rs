@@ -69,6 +69,18 @@ pub(super) fn panel_buttons(left: f32, top: f32) -> [HudRect; 2] {
     })
 }
 
+// 在形状框与转速之间均分四行，给最小窗口的形状菜单保留原有高度
+pub(super) fn panel_toggles(left: f32, top: f32) -> [HudRect; 4] {
+    let start = panel_row_y(top, 1);
+    let h = (panel_row_y(top, 4) - start) / 4.;
+    std::array::from_fn(|i| HudRect {
+        x: left,
+        y: start + i as f32 * h,
+        w: PANEL_W,
+        h,
+    })
+}
+
 pub(super) struct ShapeMenuLayout {
     bounds: HudRect,
     columns: usize,
@@ -148,6 +160,7 @@ struct HudState {
     width: f32,
     height: f32,
     vsync: Option<bool>,
+    antialias: bool,
     spin: bool,
     reverse: bool,
     speed: f32,
@@ -175,6 +188,7 @@ pub(super) fn make_vertices<'a>(
     flat_angle: f32,
     model_scale: f32,
     vsync: Option<bool>,
+    antialias: bool,
     spin: bool,
     reverse: bool,
     speed: f32,
@@ -196,6 +210,7 @@ pub(super) fn make_vertices<'a>(
         width,
         height,
         vsync,
+        antialias,
         spin,
         reverse,
         speed,
@@ -228,7 +243,13 @@ pub(super) fn make_vertices<'a>(
     };
     Ok(Mesh {
         vertices: hud.vertices.as_slice().into(),
-        view: View::new(q.into(), width, height, model_scale),
+        view: View::new(
+            q.into(),
+            width,
+            height,
+            model_scale,
+            if antialias { scale.recip() } else { 0. },
+        ),
     })
 }
 
@@ -238,6 +259,7 @@ fn paint_hud(vertices: &mut Vec<Vertex>, font: &mut UiFont, state: &HudState) ->
         width,
         height,
         vsync,
+        antialias,
         spin,
         reverse,
         speed,
@@ -333,48 +355,30 @@ fn paint_hud(vertices: &mut Vec<Vertex>, font: &mut UiFont, state: &HudState) ->
         Some(false) => text!(lang, render.vsync_off),
         None => text!(lang, render.vsync_driver),
     };
-    push_panel_toggle(
-        vertices,
-        font,
-        left,
-        panel_row_y(top, 1),
-        vsync_label,
-        vsync == Some(true),
-        ink,
-        stroke,
-    )?;
-
+    let aa_label = if antialias {
+        text!(lang, render.aa_on)
+    } else {
+        text!(lang, render.aa_off)
+    };
     let spin_label = if spin {
         text!(lang, render.spin_on)
     } else {
         text!(lang, render.spin_off)
     };
-    push_panel_toggle(
-        vertices,
-        font,
-        left,
-        panel_row_y(top, 2),
-        spin_label,
-        spin,
-        ink,
-        stroke,
-    )?;
-
     let reverse_label = if reverse {
         text!(lang, render.reverse_on)
     } else {
         text!(lang, render.reverse_off)
     };
-    push_panel_toggle(
-        vertices,
-        font,
-        left,
-        panel_row_y(top, 3),
-        reverse_label,
-        reverse,
-        ink,
-        stroke,
-    )?;
+    let toggles = [
+        (vsync_label, vsync == Some(true)),
+        (aa_label, antialias),
+        (spin_label, spin),
+        (reverse_label, reverse),
+    ];
+    for (rect, (label, checked)) in panel_toggles(left, top).into_iter().zip(toggles) {
+        push_panel_toggle(vertices, font, rect.x, rect.y, label, checked, ink, stroke)?;
+    }
 
     let speed_row_y = panel_row_y(top, 4);
     let value = speed_input
@@ -445,6 +449,7 @@ pub(crate) fn sample_mesh() -> RenderResult<Mesh<'static>> {
         0.,
         1.,
         Some(false),
+        true,
         true,
         true,
         0.1,
@@ -647,6 +652,7 @@ pub(crate) mod tests {
             0.,
             zoom,
             Some(false),
+            true,
             false,
             false,
             0.1,

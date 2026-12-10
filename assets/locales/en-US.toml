@@ -14,6 +14,7 @@ refresh = "&Refresh"
 width = "&Width"
 height = "&Height"
 vsync = "&VSync"
+aa = "&Anti-aliasing"
 topmost = "Always on &top"
 launch = "&Launch render"
 language = "L&anguage"
@@ -41,6 +42,8 @@ reset = "Reset"
 vsync_on = "VSync: on"
 vsync_off = "VSync: off"
 vsync_driver = "VSync: driver controlled"
+aa_on = "Anti-aliasing: on"
+aa_off = "Anti-aliasing: off"
 spin_on = "Auto-rotate: on"
 spin_off = "Auto-rotate: off"
 reverse_on = "Reverse: on"
@@ -88,6 +91,7 @@ Commands (choose one):
       --width <integer>       Window width: 400–7680 (default: {width})
       --height <integer>      Window height: 300–4320 (default: {height})
       --vsync <0|1>           Vertical sync: 0 off (default), 1 on
+      --aa <0|1>              Line anti-aliasing: 1 on (default), 0 off
 
   --smoke-test <backend>      Test drawing, resizing and VSync in a hidden window.
                               Print PASS or FAIL.
@@ -127,7 +131,7 @@ gpu_enumeration_error = "Could not list hardware GPUs: {error}"
 smoke_start = "Testing {id} ({backend}, hidden window)…"
 smoke_fail = "FAIL {id}: {error}"
 smoke_pass = "PASS {id}: drawing, resizing and VSync tests passed ({ms} ms)"
-render_start = "Starting {backend}: {width} × {height}, VSync {vsync}"
+render_start = "Starting {backend}: {width} × {height}, VSync {vsync}, anti-aliasing {aa}"
 render_failed = "{backend} rendering failed: {error}"
 on = "on"
 off = "off"

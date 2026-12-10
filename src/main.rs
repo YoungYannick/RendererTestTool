@@ -140,6 +140,7 @@ fn run(command: cli::Command) -> native::Result<()> {
             width,
             height,
             vsync,
+            antialias,
             gpu,
         } => {
             let _ = writeln!(
@@ -150,10 +151,15 @@ fn run(command: cli::Command) -> native::Result<()> {
                     backend = backend.label(),
                     width = width,
                     height = height,
-                    vsync = if vsync { text!(cli.on) } else { text!(cli.off) }
+                    vsync = if vsync { text!(cli.on) } else { text!(cli.off) },
+                    aa = if antialias {
+                        text!(cli.on)
+                    } else {
+                        text!(cli.off)
+                    }
                 )
             );
-            renderer::run_render_window(backend, width, height, vsync, gpu.resolve()?)
+            renderer::run_render_window(backend, width, height, vsync, antialias, gpu.resolve()?)
                 .map_err(|e| text!(cli.render_failed, backend = backend.label(), error = e))?;
         }
     }

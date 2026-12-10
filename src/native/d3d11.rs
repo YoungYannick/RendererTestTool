@@ -259,7 +259,7 @@ impl Surface for D3d11 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::native::{ProbeWindow, adapters, geometry::tests::check_quarter_turn};
+    use crate::native::{ProbeWindow, adapters, geometry::tests::check_model_lines};
 
     #[test]
     #[ignore = "需要实际 D3D11 显卡及图形会话"]
@@ -283,7 +283,7 @@ mod tests {
                     .CreateTexture2D(&desc, None, Some(&mut staging))?;
             }
             let staging = staging.unwrap();
-            check_quarter_turn(|mesh| unsafe {
+            check_model_lines(|mesh| unsafe {
                 gpu.draw_back_buffer(mesh)?;
                 gpu.context.CopyResource(&staging, &back);
                 let mut data = D3D11_MAPPED_SUBRESOURCE::default();

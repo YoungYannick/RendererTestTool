@@ -51,6 +51,7 @@ const HEIGHT_LABEL: i32 = 111;
 const LANGUAGE_LABEL: i32 = 112;
 const GPU: i32 = 114;
 const GPU_LABEL: i32 = 115;
+const AA: i32 = 116;
 const LAYOUT_FIELDS: u32 = WM_APP + 1;
 const SCAN_READY: u32 = WM_APP + 2;
 
@@ -169,6 +170,7 @@ fn apply_language(hwnd: HWND) {
             (WIDTH_LABEL, text!(lang, launcher.width)),
             (HEIGHT_LABEL, text!(lang, launcher.height)),
             (SYNC, text!(lang, launcher.vsync)),
+            (AA, text!(lang, launcher.aa)),
             (TOP, text!(lang, launcher.topmost)),
             (LANGUAGE_LABEL, text!(lang, launcher.language)),
             (IDOK.0, text!(lang, launcher.launch)),
@@ -449,6 +451,13 @@ fn render_command(hwnd: HWND) -> Result<Command, Notice> {
             Ok(v)
         };
         let mut command = Command::new(std::env::current_exe().map_err(Notice::LaunchError)?);
+        let checked = |id| {
+            if IsDlgButtonChecked(hwnd, id) != 0 {
+                "1"
+            } else {
+                "0"
+            }
+        };
         if let Some(card) = WANTED.with_borrow(Clone::clone) {
             command.args(["--gpu", &card.token()]);
         }
@@ -468,11 +477,9 @@ fn render_command(hwnd: HWND) -> Result<Command, Notice> {
                 "--height",
                 &value(HEIGHT, 300, 4320)?.to_string(),
                 "--vsync",
-                if IsDlgButtonChecked(hwnd, SYNC) != 0 {
-                    "1"
-                } else {
-                    "0"
-                },
+                checked(SYNC),
+                "--aa",
+                checked(AA),
             ])
             // 图形子进程通过窗口报告错误，无需继承启动器可能已释放的控制台句柄
             .stdin(Stdio::null())
@@ -529,6 +536,7 @@ fn apply_theme(hwnd: HWND, dark: bool) {
             WIDTH,
             HEIGHT,
             SYNC,
+            AA,
             TOP,
             LANGUAGE_PICKER,
             IDOK.0,
@@ -713,6 +721,7 @@ fn initialize_fields(hwnd: HWND) {
         let _ = SetDlgItemInt(hwnd, WIDTH, 1024, false);
         let _ = SetDlgItemInt(hwnd, HEIGHT, 576, false);
         let _ = CheckDlgButton(hwnd, TOP, BST_CHECKED);
+        let _ = CheckDlgButton(hwnd, AA, BST_CHECKED);
     }
 }
 

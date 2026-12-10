@@ -52,17 +52,15 @@ impl Program {
                 || "#version 120".to_owned(),
                 |v| format!("#version {} core", v.glsl()),
             );
-            let fragment = if core.is_some() {
-                "in vec4 ink; out vec4 pixel; void main(){pixel=ink;}"
-            } else {
-                "varying vec4 ink; void main(){gl_FragColor=ink;}"
-            };
             for (kind, body) in [
                 (
                     0x8b31,
                     include_str!("../../../assets/shaders/triangles.vert"),
                 ),
-                (0x8b30, fragment),
+                (
+                    0x8b30,
+                    include_str!("../../../assets/shaders/triangles.frag"),
+                ),
             ] {
                 let source = format!("{header}\n{body}");
                 let shader = (f.glCreateShader)(kind);

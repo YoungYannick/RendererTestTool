@@ -29,6 +29,7 @@ Direct3D 9/10/11/12、OpenGL 和 Vulkan 使用显卡渲染，`software` 使用 C
 | &emsp;&emsp;`--width <整数>`    | 窗口宽度：400–7680，默认 1024                                                              |
 | &emsp;&emsp;`--height <整数>`   | 窗口高度：300–4320，默认 576                                                               |
 | &emsp;&emsp;`--vsync <值>`     | 垂直同步：`0` 关闭（默认），`1` 开启                                                             |
+| &emsp;&emsp;`--aa <值>`        | 线条抗锯齿：`1` 开启（默认），`0` 关闭                                                            |
 | `--smoke-test <后端>`           | 在隐藏窗口测试绘制、调整尺寸和切换垂直同步，输出 `PASS` 或 `FAIL`                                           |
 | &emsp;&emsp;`--profile <测试项>` | 默认 `basic`，适用于所有后端，OpenGL 还可选 `core-3.3`、`core-4.6`；Vulkan 还可选 `dynamic-rendering` |
 | &emsp;&emsp;`--gpu <显卡>`      | 选择要测试的显卡，默认 `auto`                                                                 |
@@ -141,6 +142,7 @@ RendererTestTool/
 │   ├── shaders/
 │   │   ├── triangles.hlsl       # Direct3D 9/10/11/12 着色器和 D3D12 根签名
 │   │   ├── triangles.vert       # OpenGL 顶点着色器
+│   │   ├── triangles.frag       # OpenGL 片段着色器
 │   │   └── triangles.wgsl       # 构建时编译为 Vulkan SPIR-V 的着色器
 │   └── windows/
 │       ├── app.manifest         # 启用原生控件样式和逐显示器 DPI 感知

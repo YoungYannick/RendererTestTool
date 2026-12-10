@@ -14,6 +14,7 @@ refresh = "重新整理(&R)"
 width = "寬度(&W)"
 height = "高度(&H)"
 vsync = "垂直同步(&V)"
+aa = "反鋸齒(&A)"
 topmost = "視窗置頂(&T)"
 launch = "啟動算繪(&L)"
 language = "語言(&A)"
@@ -41,6 +42,8 @@ reset = "重設"
 vsync_on = "垂直同步：開啟"
 vsync_off = "垂直同步：關閉"
 vsync_driver = "垂直同步：由驅動程式控制"
+aa_on = "反鋸齒：開啟"
+aa_off = "反鋸齒：關閉"
 spin_on = "自動旋轉：開啟"
 spin_off = "自動旋轉：關閉"
 reverse_on = "反向旋轉：開啟"
@@ -90,6 +93,7 @@ help = """RendererTestTool {version} — Windows 圖形後端測試工具
       --width <整數>          視窗寬度：400–7680，預設為 {width}
       --height <整數>         視窗高度：300–4320，預設為 {height}
       --vsync <0|1>           垂直同步：0 關閉（預設），1 開啟
+      --aa <0|1>              線條反鋸齒：1 開啟（預設），0 關閉
 
   --smoke-test <後端>         在隱藏視窗中測試繪製、調整大小及切換垂直同步
                               輸出 PASS（通過）或 FAIL（失敗）
@@ -127,7 +131,7 @@ gpu_enumeration_error = "無法列舉硬體顯示卡：{error}"
 smoke_start = "正在測試 {id}（{backend}，隱藏視窗）…"
 smoke_fail = "FAIL {id}: 測試失敗：{error}"
 smoke_pass = "PASS {id}：繪製、調整視窗大小及切換垂直同步的測試皆已通過（{ms} 毫秒）"
-render_start = "正在啟動 {backend}：{width} × {height}，垂直同步{vsync}"
+render_start = "正在啟動 {backend}：{width} × {height}，垂直同步{vsync}，反鋸齒{aa}"
 render_failed = "{backend} 算繪失敗：{error}"
 on = "開啟"
 off = "關閉"

@@ -51,6 +51,7 @@ struct RenderWindowApp {
     speed_input: Option<String>,
     settings: SettingsView,
     vsync: bool,
+    antialias: bool,
     spin: bool,
     reverse: bool,
     speed: f32,
@@ -65,7 +66,7 @@ struct RenderWindowApp {
 }
 
 impl RenderWindowApp {
-    fn new(backend: Backend, initial_size: (u32, u32), vsync: bool) -> Self {
+    fn new(backend: Backend, initial_size: (u32, u32), vsync: bool, antialias: bool) -> Self {
         let now = Instant::now();
         Self {
             backend,
@@ -89,6 +90,7 @@ impl RenderWindowApp {
             speed_input: None,
             settings: SettingsView::default(),
             vsync,
+            antialias,
             spin: true,
             reverse: true,
             speed: 0.10,
@@ -204,6 +206,7 @@ impl RenderWindowApp {
             (INITIAL_YAW - self.yaw) as f32,
             scale,
             gpu.vsync(),
+            self.antialias,
             self.spin,
             self.reverse,
             self.speed,
@@ -298,15 +301,17 @@ impl RenderWindowApp {
         }
         let row = |n| panel_row_y(top, n);
         let in_panel = (left..=left + PANEL_W).contains(&x);
-        let hit = |n| in_panel && (row(n)..=row(n) + 22.).contains(&y);
-        if hit(0) {
+        let [vsync, aa, spin, reverse] = panel_toggles(left, top);
+        if in_panel && (row(0)..=row(0) + 22.).contains(&y) {
             self.settings = SettingsView::ShapeMenu;
             self.speed_input = None;
-        } else if hit(1) {
+        } else if vsync.contains(x, y) {
             self.vsync = !self.vsync;
-        } else if hit(2) {
+        } else if aa.contains(x, y) {
+            self.antialias = !self.antialias;
+        } else if spin.contains(x, y) {
             self.spin = !self.spin;
-        } else if hit(3) {
+        } else if reverse.contains(x, y) {
             self.reverse = !self.reverse;
         } else if in_panel && (row(4)..row(4) + 18.).contains(&y) {
             self.speed_input = Some(format!("{:.2}", self.speed));
@@ -485,10 +490,11 @@ pub fn run_render_window(
     width: u32,
     height: u32,
     vsync: bool,
+    antialias: bool,
     wanted: Option<native::Adapter>,
 ) -> Result<(), String> {
     let events = language_windows::render_event_loop().map_err(|e| e.to_string())?;
-    let mut app = RenderWindowApp::new(backend, (width, height), vsync);
+    let mut app = RenderWindowApp::new(backend, (width, height), vsync, antialias);
     app.wanted = wanted;
     let result = events.run_app(&mut app);
     if app.assigned.is_some() {
@@ -522,7 +528,7 @@ mod tests {
             Shape::GlobeMap4,
         ] {
             for dir in [-1., 1.] {
-                let mut app = RenderWindowApp::new(Backend::Software, (640, 360), false);
+                let mut app = RenderWindowApp::new(Backend::Software, (640, 360), false, true);
                 app.spin = false;
                 app.shape = shape;
                 for _ in 0..25 {
@@ -541,7 +547,7 @@ mod tests {
     fn fast_drag_outside_the_globe_stops_at_either_limit_and_still_allows_horizontal_turns() {
         let size = LogicalSize::new(1200., 900.);
         for dir in [-1., 1.] {
-            let mut app = RenderWindowApp::new(Backend::Software, (1200, 900), false);
+            let mut app = RenderWindowApp::new(Backend::Software, (1200, 900), false, true);
             app.shape = Shape::GlobeMap1;
             app.spin = false;
             let start = (10., 450. - dir * 400.);
@@ -568,7 +574,7 @@ mod tests {
     fn zoom_near_either_pole_respects_the_drag_limit_throughout_the_animation() {
         let size = LogicalSize::new(640., 360.);
         for dir in [-1., 1.] {
-            let mut app = RenderWindowApp::new(Backend::Software, (640, 360), false);
+            let mut app = RenderWindowApp::new(Backend::Software, (640, 360), false, true);
             app.shape = Shape::GlobeMap4;
             app.pitch = f64::from(dir) * 1.35;
             app.cursor = Some((320., 180. - dir * 70.));
@@ -592,7 +598,7 @@ mod tests {
     #[test]
     fn off_center_landmark_stays_under_the_mouse_at_max_zoom_and_during_drag() {
         let size = LogicalSize::new(640., 360.);
-        let mut app = RenderWindowApp::new(Backend::Software, (640, 360), false);
+        let mut app = RenderWindowApp::new(Backend::Software, (640, 360), false, true);
         app.shape = Shape::GlobeMap4;
         app.pitch = -0.12;
         app.yaw = 0.18;
@@ -671,7 +677,7 @@ mod tests {
     #[test]
     fn wheel_applies_only_to_globes_and_reset_cancels_pending_zoom() {
         let size = LogicalSize::new(400., 300.);
-        let mut app = RenderWindowApp::new(Backend::Software, (400, 300), false);
+        let mut app = RenderWindowApp::new(Backend::Software, (400, 300), false, true);
         let up = MouseScrollDelta::LineDelta(0., 4.);
         app.cursor = Some((100., 180.));
         assert!(!app.scroll(up, 1., size));
@@ -709,7 +715,7 @@ mod tests {
 
     #[test]
     fn settings_toggle_preserves_values_and_releases_hidden_controls() {
-        let mut app = RenderWindowApp::new(Backend::Software, (400, 300), false);
+        let mut app = RenderWindowApp::new(Backend::Software, (400, 300), false, true);
         let size = LogicalSize::new(400., 300.);
         let reset = |app: &mut RenderWindowApp| app.click(230., 271., size);
         let toggle = |app: &mut RenderWindowApp| app.click(330., 271., size);
@@ -723,6 +729,9 @@ mod tests {
         assert!(app.drag.is_none());
         app.click(230., 160., size); // 垂直同步
         assert!(app.vsync);
+        assert!(app.antialias);
+        app.click(230., 179., size); // 仅切换本窗口的抗锯齿
+        assert!(!app.antialias && app.vsync);
         reset(&mut app);
         assert_eq!(app.yaw, INITIAL_YAW);
         app.click(230., 237., size); // 转速输入框
@@ -731,7 +740,11 @@ mod tests {
         assert!(app.settings == SettingsView::Hidden && app.speed_input.is_none());
         app.click(230., 160., size);
         assert!(app.vsync && app.drag.is_some());
+        app.click(230., 179., size);
+        assert!(!app.antialias);
         toggle(&mut app);
+        app.click(230., 179., size);
+        assert!(app.antialias && app.vsync);
 
         // 在原尺寸下展开菜单，缩小窗口后再点击最后一个形状
         app.click(900., 410., LogicalSize::new(1024., 576.));

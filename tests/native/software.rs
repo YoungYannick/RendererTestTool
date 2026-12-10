@@ -13,12 +13,22 @@ fn save_frame(name: &str, frame: &Frame) {
 }
 
 #[test]
+fn model_lines_rotate_and_antialias_at_two_dpi_scales() -> Result<()> {
+    let mut frame = Frame::new(96, 64)?;
+    crate::native::geometry::tests::check_model_lines(|mesh| {
+        frame.draw_mesh(mesh);
+        Ok(frame.pixels.iter().map(|p| *p as u8).collect())
+    })
+}
+
+#[test]
 fn clipped_quad_blends_shared_edges_once() {
     let mut frame = Frame::new(8, 8).unwrap();
     let corners = [[-2., 2.], [2., 2.], [2., -2.], [-2., -2.]];
     let quad = [0, 1, 2, 3, 2, 0].map(|i| RasterVertex {
         position: corners[i],
         color: [1., 0., 0., 0.5],
+        edge: [0., 1.],
     });
     frame.rasterize(&quad);
     assert!(frame.pixels.iter().all(|&p| p == 0xff89_0909));
@@ -34,14 +44,17 @@ fn interpolated_colors_survive_the_gdi_blit() {
         RasterVertex {
             position: [-1., 1.],
             color: [1., 0., 0., 1.],
+            edge: [0., 1.],
         },
         RasterVertex {
             position: [1., 1.],
             color: [0., 1., 0., 1.],
+            edge: [0., 1.],
         },
         RasterVertex {
             position: [-1., -1.],
             color: [0., 0., 1., 1.],
+            edge: [0., 1.],
         },
     ]);
     unsafe {
@@ -79,6 +92,7 @@ fn globe_mesh(
         0.,
         zoom,
         Some(false),
+        true,
         true,
         true,
         0.1,
@@ -127,11 +141,11 @@ fn map4_resolves_nauru_coastline_at_max_zoom() {
         let mesh = nauru_mesh(&mut hud, zoom).unwrap();
         frame.draw_mesh(&mesh);
         let (mut x0, mut y0, mut x1, mut y1) = (640, 360, 0, 0);
-        // 只看岛中心周围约 0.05°，低倍率留出线宽余量，避免把邻岛算进来。
+        // 只看岛中心周围约 0.05°，低倍率留出线宽余量，避免把邻岛算进来
         let radius = (6. + 0.15 * zoom).ceil().min(150.) as usize;
         for y in 180 - radius..=180 + radius {
             for x in 320 - radius..=320 + radius {
-                // 海岸轮廓比经纬线亮，采样区域也避开了设置按钮和帧率文字。
+                // 海岸轮廓比经纬线亮，采样区域也避开了设置按钮和帧率文字
                 if frame.pixels[y * 640 + x] & 0xff > 200 {
                     (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y));
                 }
@@ -171,7 +185,7 @@ fn zoom_changes_globe_pixels_without_scaling_the_controls() {
     assert!(a == b && b == c, "缩放或更新帧率文字时重新分配了顶点");
     let region =
         |x0, x1, y0, y1| (y0..y1).flat_map(move |y| (x0..x1).map(move |x| y * w as usize + x));
-    // 这块区域位于半倍率地球外，但能看到原始大小的地球。
+    // 这块区域位于半倍率地球外，但能看到原始大小的地球
     let annulus = region(100, 145, 100, 200);
     assert!(annulus.clone().all(|i| half[i] & 0xff == 0x12));
     assert!(annulus.filter(|&i| full[i] & 0xff > 60).count() > 20);
@@ -212,6 +226,7 @@ fn small_window_draws_each_shape_label_in_its_clickable_area() {
             0.,
             1.,
             Some(false),
+            true,
             true,
             true,
             0.1,

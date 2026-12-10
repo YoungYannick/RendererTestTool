@@ -323,6 +323,12 @@ fn gpu_choice_survives_reordering_and_never_launches_a_stale_backend() {
     let args: Vec<_> = command.get_args().filter_map(|s| s.to_str()).collect();
     assert!(args.windows(2).any(|w| w == ["--gpu", &b.token()]));
     assert!(args.windows(2).any(|w| w == ["--render", "vulkan"]));
+    assert!(args.windows(2).any(|w| w == ["--aa", "1"]));
+    unsafe { CheckDlgButton(hwnd, AA, BST_UNCHECKED).unwrap() };
+    apply_language(hwnd);
+    let next = render_command(hwnd).ok().unwrap();
+    let next_args: Vec<_> = next.get_args().filter_map(|s| s.to_str()).collect();
+    assert!(next_args.windows(2).any(|w| w == ["--aa", "0"]));
 
     let (tx, rx) = mpsc::channel();
     receive_scan(hwnd, rx);

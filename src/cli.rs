@@ -23,6 +23,7 @@ pub(super) enum Command {
         width: u32,
         height: u32,
         vsync: bool,
+        antialias: bool,
         gpu: GpuChoice,
     },
 }
@@ -275,7 +276,7 @@ fn parse_command(lang: Language, args: &[&str]) -> Result<Command, String> {
                     SmokeProfile::parse(lang, backend, options)?,
                 ));
             }
-            let (mut width, mut height, mut vsync) = (None, None, None);
+            let (mut width, mut height, mut vsync, mut aa) = (None, None, None, None);
             let mut args = options.iter().copied();
             while let Some(arg) = args.next() {
                 let (name, inline) = arg
@@ -285,6 +286,7 @@ fn parse_command(lang: Language, args: &[&str]) -> Result<Command, String> {
                     "--width" => (&mut width, 400, 7680),
                     "--height" => (&mut height, 300, 4320),
                     "--vsync" => (&mut vsync, 0, 1),
+                    "--aa" => (&mut aa, 0, 1),
                     _ => return Err(text!(lang, cli.option_unknown, arg = arg)),
                 };
                 if slot.is_some() {
@@ -319,6 +321,7 @@ fn parse_command(lang: Language, args: &[&str]) -> Result<Command, String> {
                 width: width.unwrap_or(DEFAULT_WIDTH),
                 height: height.unwrap_or(DEFAULT_HEIGHT),
                 vsync: vsync.unwrap_or(0) != 0,
+                antialias: aa.unwrap_or(1) != 0,
             })
         }
         other => Err(text!(lang, cli.unknown, cmd = other)),
@@ -379,7 +382,8 @@ mod tests {
                 backend: Backend::D3d11,
                 width: 1024,
                 height: 576,
-                vsync: false
+                vsync: false,
+                antialias: true,
             })
         );
         assert_eq!(
@@ -387,6 +391,7 @@ mod tests {
                 "--render",
                 "GL",
                 "--vsync=1",
+                "--aa=0",
                 "--height",
                 "720",
                 "--width=1280"
@@ -396,7 +401,8 @@ mod tests {
                 backend: Backend::OpenGl,
                 width: 1280,
                 height: 720,
-                vsync: true
+                vsync: true,
+                antialias: false,
             })
         );
     }
