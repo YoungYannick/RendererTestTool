@@ -1,6 +1,7 @@
 use super::*;
 use crate::scene::{
-    HudCache, Quat, SHAPES, SettingsView, Shape, ShapeMenuLayout, make_vertices, panel_top,
+    HudCache, Quat, SHAPES, SettingsView, Shape, ShapeFrame, ShapeMenuLayout, make_vertices,
+    panel_top,
 };
 
 fn save_frame(name: &str, frame: &Frame) {
@@ -77,7 +78,7 @@ fn interpolated_colors_survive_the_gdi_blit() {
 fn globe_mesh(
     hud: &mut HudCache,
     (w, h): (u32, u32),
-    shape: Shape,
+    shape: impl Into<ShapeFrame>,
     zoom: f32,
     settings: SettingsView,
     fps: f32,
@@ -160,6 +161,48 @@ fn map4_resolves_nauru_coastline_at_max_zoom() {
     assert!(large.0 > 140 && large.1 > 170, "{large:?}");
     println!("640×360 窗口中的瑙鲁：8× 为 {small:?} 像素，{MAX_GLOBE_ZOOM}× 为 {large:?} 像素");
     save_frame("map4-nauru-1024x.png", &frame);
+}
+
+#[test]
+fn shape_fade_dims_model_pixels_and_keeps_the_controls_visible() {
+    let (w, h) = (400, 300);
+    let mut frame = Frame::new(w, h).unwrap();
+    let mut hud = HudCache::default();
+    let mut draw = |visible, opacity| {
+        let shape = ShapeFrame {
+            selected: Shape::Triangle,
+            visible,
+            opacity,
+        };
+        let mesh = globe_mesh(&mut hud, (w, h), shape, 1., SettingsView::Hidden, 60.);
+        frame.draw_mesh(&mesh);
+        frame.pixels.clone()
+    };
+    let full = draw(Shape::Square, 1.);
+    let half = draw(Shape::Square, 0.5);
+    let hidden = draw(Shape::Triangle, 0.);
+    let triangle = draw(Shape::Triangle, 1.);
+    let bg = pack(CLEAR);
+    let mut edges = 0;
+    let mut changed = 0;
+    for y in 60..245 {
+        for x in 75..325 {
+            let i = y * w as usize + x;
+            assert_eq!(hidden[i], bg);
+            if full[i] != bg {
+                let expected = ((full[i] & 255) + (bg & 255)) / 2;
+                assert!((half[i] & 255).abs_diff(expected) <= 1);
+                edges += 1;
+            }
+            changed += usize::from(triangle[i] != full[i]);
+        }
+    }
+    assert!(edges > 100 && changed > 100);
+    for rows in [10..55, 255..285] {
+        let range = rows.start * w as usize..rows.end * w as usize;
+        assert!(full[range.clone()].iter().any(|p| *p != bg));
+        assert_eq!(full[range.clone()], hidden[range]);
+    }
 }
 
 #[test]

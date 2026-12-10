@@ -1,6 +1,6 @@
 use crate::{
     i18n::{Language, text},
-    native::{Mesh, Result as RenderResult, Vertex, View},
+    native::{CLEAR, Mesh, Result as RenderResult, Vertex, View},
     ui_font::UiFont,
 };
 use std::{collections::HashMap, sync::OnceLock};
@@ -175,7 +175,25 @@ pub(super) struct HudCache {
     font: Option<UiFont>,
     last: Option<HudState>,
     model: Option<(Shape, usize)>,
+    fade_quad: Option<usize>,
     vertices: Vec<Vertex>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct ShapeFrame {
+    pub selected: Shape,
+    pub visible: Shape,
+    pub opacity: f32,
+}
+
+impl From<Shape> for ShapeFrame {
+    fn from(shape: Shape) -> Self {
+        Self {
+            selected: shape,
+            visible: shape,
+            opacity: 1.,
+        }
+    }
 }
 
 pub(super) fn make_vertices<'a>(
@@ -192,11 +210,16 @@ pub(super) fn make_vertices<'a>(
     spin: bool,
     reverse: bool,
     speed: f32,
-    shape: Shape,
+    shape: impl Into<ShapeFrame>,
     settings: SettingsView,
     speed_input: Option<&str>,
     fps: f32,
 ) -> RenderResult<Mesh<'a>> {
+    let ShapeFrame {
+        selected,
+        visible,
+        opacity,
+    } = shape.into();
     if hud
         .font
         .as_ref()
@@ -214,29 +237,39 @@ pub(super) fn make_vertices<'a>(
         spin,
         reverse,
         speed,
-        shape,
+        shape: selected,
         settings,
         speed_input: speed_input.map(str::to_owned),
         fps: fps.round() as u32,
     };
-    if hud.last.as_ref() != Some(&state) {
+    let cached = hud.model.filter(|(shape, _)| *shape == visible);
+    let fading = opacity < 1.;
+    if hud.last.as_ref() != Some(&state) || cached.is_none() || hud.fade_quad.is_some() != fading {
         let mut overlay = Vec::new();
+        if fading {
+            // 在模型和控件之间用背景色淡化画面，不必同时绘制或保存两张地图
+            add_rect(&mut overlay, 0., 0., width, height, CLEAR);
+        }
         paint_hud(&mut overlay, hud.font.as_mut().unwrap(), &state)?;
         let hud_capacity = overlay.len().next_power_of_two();
         // 模型放在连续缓冲区的开头；刷新帧率、语言和设置时只改写末尾的界面顶点
-        if let Some((cached, len)) = hud.model
-            && cached == shape
-        {
+        if let Some((_, len)) = cached {
             hud.vertices.truncate(len);
         } else {
-            hud.vertices = model_edges(shape, hud_capacity);
-            hud.model = Some((shape, hud.vertices.len()));
+            hud.vertices = model_edges(visible, hud_capacity);
+            hud.model = Some((visible, hud.vertices.len()));
         }
+        hud.fade_quad = fading.then_some(hud.vertices.len());
         hud.vertices.reserve_exact(hud_capacity);
         hud.vertices.extend(overlay);
         hud.last = Some(state);
     }
-    let q = if shape.is_flat() {
+    if let Some(i) = hud.fade_quad {
+        for vertex in &mut hud.vertices[i..i + 6] {
+            vertex.color[3] = 1. - opacity;
+        }
+    }
+    let q = if visible.is_flat() {
         Quat::from_axis_angle([0., 0., 1.], flat_angle)
     } else {
         rotation

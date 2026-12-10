@@ -24,7 +24,7 @@ use windows::{
 pub(crate) type Result<T> = std::result::Result<T, Box<dyn Error>>;
 pub(crate) type SurfaceSize = winit::dpi::PhysicalSize<u32>;
 const BACKGROUND: f32 = 18.0 / 255.0;
-const CLEAR: [f32; 4] = [BACKGROUND, BACKGROUND, BACKGROUND, 1.0];
+pub(crate) const CLEAR: [f32; 4] = [BACKGROUND, BACKGROUND, BACKGROUND, 1.0];
 
 pub(crate) use dxgi::{Adapter, adapters};
 pub(crate) use geometry::{Mesh, Vertex, View};

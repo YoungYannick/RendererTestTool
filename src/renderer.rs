@@ -1,7 +1,9 @@
 mod globe;
+mod motion;
 use globe::GlobeZoom;
 #[cfg(test)]
 pub(crate) use globe::MAX_GLOBE_ZOOM;
+use motion::{ShapeFade, ViewReset};
 
 use crate::{
     Backend,
@@ -59,6 +61,8 @@ struct RenderWindowApp {
     pitch: f64,
     zoom: GlobeZoom,
     shape: Shape,
+    fade: Option<ShapeFade>,
+    reset: Option<ViewReset>,
     tick: Instant,
     fps_start: Instant,
     frames: u32,
@@ -98,6 +102,8 @@ impl RenderWindowApp {
             pitch: INITIAL_PITCH,
             zoom: GlobeZoom::default(),
             shape: Shape::Icosahedron,
+            fade: None,
+            reset: None,
             tick: now,
             fps_start: now,
             frames: 0,
@@ -159,11 +165,14 @@ impl RenderWindowApp {
     }
 
     fn advance_view(&mut self, dt: f32) -> (Quat, f32) {
-        let globe = self.shape.is_globe();
+        self.advance_fade(dt);
+        let resetting = self.advance_reset(dt);
+        let visible = self.shape_frame().visible;
+        let globe = visible.is_globe();
         let steering = globe && (self.zoom.moving() || self.drag.is_some());
         self.zoom.advance(dt);
-        let scale = self.zoom.factor(self.shape);
-        if self.spin && !steering {
+        let scale = self.zoom.factor(visible);
+        if self.spin && !steering && !resetting {
             let delta = if self.reverse {
                 -self.speed
             } else {
@@ -186,7 +195,9 @@ impl RenderWindowApp {
         let now = Instant::now();
         let dt = (now - self.tick).as_secs_f32().min(0.25);
         self.tick = now;
+        let previous = self.shape_frame().visible;
         let (rotation, scale) = self.advance_view(dt);
+        let shape = self.shape_frame();
         let window = self.window.as_ref().unwrap();
         let gpu = self.gpu.as_mut().unwrap();
         let size = window.inner_size();
@@ -196,6 +207,7 @@ impl RenderWindowApp {
             self.configured_vsync = self.vsync;
         }
         let logical = size.to_logical::<f32>(window.scale_factor());
+        let loading = (shape.visible != previous).then(Instant::now);
         let vertices = make_vertices(
             &mut self.hud,
             Language::current(),
@@ -210,11 +222,15 @@ impl RenderWindowApp {
             self.spin,
             self.reverse,
             self.speed,
-            self.shape,
+            shape,
             self.settings,
             self.speed_input.as_deref(),
             self.fps,
         )?;
+        if let Some(start) = loading {
+            // 首次解析并生成精细地图的耗时不占用淡入时间
+            self.tick += start.elapsed();
+        }
         let presented = gpu.draw(&vertices)?;
         if presented && !self.reported_frame {
             self.reported_frame = true;
@@ -242,6 +258,7 @@ impl RenderWindowApp {
     }
 
     fn drag_model(&mut self, from: (f32, f32), to: (f32, f32), size: LogicalSize<f32>) {
+        self.reset = None;
         if self.shape.is_globe() {
             self.zoom.drag(from, to, size, self.pitch);
         } else {
@@ -267,6 +284,7 @@ impl RenderWindowApp {
         {
             return false;
         }
+        self.reset = None;
         self.zoom.anchor_at(self.cursor, size, self.pitch);
         true
     }
@@ -287,12 +305,13 @@ impl RenderWindowApp {
         }
         match self.settings {
             SettingsView::Hidden => {
+                self.reset = None;
                 self.drag = Some((x, y));
                 return;
             }
             SettingsView::ShapeMenu => {
                 if let Some(shape) = ShapeMenuLayout::new(size.width, size.height).shape_at(x, y) {
-                    self.shape = shape;
+                    self.select_shape(shape);
                 }
                 self.settings = SettingsView::Expanded;
                 return;
@@ -320,10 +339,9 @@ impl RenderWindowApp {
             self.speed_drag = true;
             self.speed = speed_from_x(x, left + 24., PANEL_W - 24.);
         } else if reset.contains(x, y) {
-            self.yaw = INITIAL_YAW;
-            self.pitch = INITIAL_PITCH;
-            self.zoom = GlobeZoom::default();
+            self.reset_view();
         } else {
+            self.reset = None;
             self.drag = Some((x, y));
         }
     }
@@ -518,6 +536,96 @@ mod tests {
     }
 
     #[test]
+    fn rapid_shape_changes_retarget_the_visible_fade() {
+        let mut app = RenderWindowApp::new(Backend::Software, (640, 360), false, true);
+        app.shape = Shape::GlobeMap1;
+        app.zoom.scroll(MouseScrollDelta::LineDelta(0., 8.), 1.);
+        app.zoom.advance(1.);
+        app.select_shape(Shape::Triangle);
+        assert_eq!(app.advance_view(0.04).1, 4.);
+        let outgoing = app.shape_frame();
+        assert!(outgoing.visible == Shape::GlobeMap1 && outgoing.selected == Shape::Triangle);
+        assert!(outgoing.opacity > 0. && outgoing.opacity < 1.);
+
+        app.select_shape(Shape::Square);
+        assert_eq!(app.shape_frame().opacity, outgoing.opacity);
+        assert_eq!(app.advance_view(0.07).1, 1.);
+        let incoming = app.shape_frame();
+        assert!(
+            incoming.visible == Shape::Square && incoming.opacity > 0. && incoming.opacity < 1.
+        );
+        app.select_shape(Shape::Cube);
+        app.select_shape(Shape::Square);
+        app.advance_view(0.03);
+        assert!(
+            app.shape_frame().visible == Shape::Square
+                && app.shape_frame().opacity > incoming.opacity
+        );
+        app.advance_view(0.2);
+        assert_eq!(app.shape_frame().opacity, 1.);
+        app.select_shape(Shape::Square);
+        assert!(app.fade.is_none());
+    }
+
+    #[test]
+    fn reset_takes_the_short_rotation_and_reverses_zoom_in_octaves() {
+        let size = LogicalSize::new(640., 360.);
+        let mut app = RenderWindowApp::new(Backend::Software, (640, 360), false, true);
+        app.shape = Shape::GlobeMap4;
+        app.yaw = INITIAL_YAW + std::f64::consts::TAU - 0.4;
+        app.pitch = -0.3;
+        app.drag_model((10., 10.), (70., 60.), size); // 地球额外偏航 0.6、俯仰 0.5
+        app.cursor = Some((320., 180.));
+        assert!(app.scroll(MouseScrollDelta::LineDelta(0., 40.), 1., size));
+        app.zoom.advance(1.);
+        app.reset_view();
+        let (rotation, scale) = app.advance_view(0.16);
+        let (yaw, pitch) = globe_view_angles(rotation);
+        assert!((yaw - (INITIAL_YAW + 0.1) as f32).abs() < 1e-5);
+        assert!((pitch - ((INITIAL_PITCH + 0.2) * 0.5) as f32).abs() < 1e-5);
+        assert!((app.yaw - (INITIAL_YAW - 0.2)).abs() < 1e-5);
+        assert!((scale - 32.).abs() < 1e-4, "1024× 到 1× 的中间应为 32×");
+        app.reset_view(); // 重复点击不会从头计时
+        let (rotation, scale) = app.advance_view(0.16);
+        let (yaw, pitch) = globe_view_angles(rotation);
+        assert!(
+            (yaw - INITIAL_YAW as f32).abs() < 1e-5 && (pitch - INITIAL_PITCH as f32).abs() < 1e-5
+        );
+        assert_eq!(scale, 1.);
+        app.advance_view(1. / 60.);
+        assert!(
+            (globe_view_angles(app.advance_view(0.).0).0 - yaw).abs() > 1e-4,
+            "应恢复自转"
+        );
+    }
+
+    #[test]
+    fn dragging_and_scrolling_take_over_a_reset_at_the_current_pose() {
+        let size = LogicalSize::new(640., 360.);
+        let mut app = RenderWindowApp::new(Backend::Software, (640, 360), false, true);
+        app.shape = Shape::GlobeMap2;
+        app.spin = false;
+        app.cursor = Some((320., 180.));
+        let wheel = MouseScrollDelta::LineDelta(0., 4.);
+        for drag in [true, false] {
+            assert!(app.scroll(wheel, 1., size));
+            app.advance_view(1.);
+            app.reset_view();
+            let (rotation, midway) = app.advance_view(0.1);
+            assert!(midway > 1.);
+            if drag {
+                app.drag_model((320., 180.), (332., 180.), size);
+                let (next, zoom) = app.advance_view(0.4);
+                assert_eq!(zoom, midway);
+                assert!((globe_view_angles(next).0 - globe_view_angles(rotation).0).abs() > 0.01);
+            } else {
+                assert!(app.scroll(wheel, 1., size));
+                assert!((app.advance_view(1.).1 - 2. * midway).abs() < 1e-5);
+            }
+        }
+    }
+
+    #[test]
     fn vertical_globe_drag_stops_at_the_limit_and_reverses_immediately() {
         let size = LogicalSize::new(640., 360.);
         let pitch = |app: &mut RenderWindowApp| globe_view_angles(app.advance_view(0.).0).1;
@@ -707,10 +815,13 @@ mod tests {
         app.cursor = Some((100., 180.));
         assert!(app.scroll(up, 1., size));
         app.zoom.advance(1. / 60.);
+        let before_reset = app.zoom.factor(app.shape);
         app.click(230., 271., size); // 在缩放途中重置
-        assert_eq!(app.zoom.factor(app.shape), 1.);
-        app.zoom.advance(1.);
-        assert_eq!(app.zoom.factor(app.shape), 1.);
+        assert_eq!(app.zoom.factor(app.shape), before_reset);
+        assert!(!app.zoom.moving());
+        let middle = app.advance_view(0.12).1;
+        assert!(1. < middle && middle < before_reset);
+        assert_eq!(app.advance_view(0.3).1, 1.);
     }
 
     #[test]
@@ -733,6 +844,8 @@ mod tests {
         app.click(230., 179., size); // 仅切换本窗口的抗锯齿
         assert!(!app.antialias && app.vsync);
         reset(&mut app);
+        assert_eq!(app.yaw, 0.);
+        app.advance_view(0.35);
         assert_eq!(app.yaw, INITIAL_YAW);
         app.click(230., 237., size); // 转速输入框
         assert!(app.speed_input.is_some());

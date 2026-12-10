@@ -171,7 +171,8 @@ RendererTestTool/
 │   │   ├── software.rs          # CPU 三角形光栅化和 GDI 显示
 │   │   └── vulkan.rs            # 基于 ash 的 Vulkan 渲染后端
 │   ├── renderer/
-│   │   └── globe.rs             # 地球滚轮缩放、鼠标定位和球面拖动
+│   │   ├── globe.rs             # 地球滚轮缩放、鼠标定位和球面拖动
+│   │   └── motion.rs            # 渲染窗口的图形切换与视角重置动画
 │   ├── main.rs                  # 程序入口和命令执行
 │   ├── cli.rs                   # 命令行参数解析、帮助与版本
 │   ├── i18n.rs                  # 识别系统显示语言，匹配语言包并记录当前进程的选择

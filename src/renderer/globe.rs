@@ -117,6 +117,21 @@ impl GlobeZoom {
         self.current != self.target
     }
 
+    pub(super) fn stop_scroll(&mut self) -> f32 {
+        self.anchor = None;
+        self.target = self.current;
+        self.current
+    }
+
+    pub(super) fn set_reset_pose(&mut self, yaw_offset: f64, pitch_offset: f64, log_zoom: f32) {
+        self.orbit = GlobeOrbit {
+            yaw_offset,
+            pitch_offset,
+        };
+        self.current = log_zoom;
+        self.target = log_zoom;
+    }
+
     pub(super) fn advance(&mut self, dt: f32) {
         if !self.moving() {
             return;
