@@ -3,6 +3,9 @@ use crate::{
     i18n::{Language, text},
 };
 
+#[cfg(windows)]
+pub(super) mod backend_list;
+
 pub(super) const VERSION: &str = env!("RENDERER_TOOL_VERSION");
 const DEFAULT_WIDTH: u32 = 1024;
 const DEFAULT_HEIGHT: u32 = 576;
@@ -12,14 +15,56 @@ pub(super) enum Command {
     Launcher,
     Help,
     Version,
-    List,
-    Smoke(Backend),
+    Gpus,
+    List(Option<GpuChoice>),
+    Smoke(Backend, GpuChoice),
     Render {
         backend: Backend,
         width: u32,
         height: u32,
         vsync: bool,
+        gpu: GpuChoice,
     },
+}
+
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub(crate) enum GpuChoice {
+    #[default]
+    Auto,
+    Index(usize),
+    Luid(u64),
+}
+impl GpuChoice {
+    #[cfg(windows)]
+    pub fn resolve(self) -> crate::native::Result<Option<crate::native::Adapter>> {
+        if self == Self::Auto {
+            return Ok(None);
+        }
+        let all = crate::native::adapters()?;
+        let which = match self {
+            Self::Index(i) => all.get(i),
+            Self::Luid(id) => all.iter().find(|a| a.id == id),
+            Self::Auto => unreachable!(),
+        };
+        which
+            .cloned()
+            .map(Some)
+            .ok_or_else(|| text!(error.gpu_missing).into())
+    }
+    fn parse(s: &str) -> Option<Self> {
+        if s.eq_ignore_ascii_case("auto") {
+            Some(Self::Auto)
+        } else if let Some(hex) = s.strip_prefix("luid:") {
+            (hex.len() == 16 && hex.bytes().all(|b| b.is_ascii_hexdigit()))
+                .then(|| u64::from_str_radix(hex, 16).ok())
+                .flatten()
+                .map(Self::Luid)
+        } else if !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()) {
+            s.parse().ok().map(Self::Index)
+        } else {
+            None
+        }
+    }
 }
 
 fn backends() -> String {
@@ -101,16 +146,45 @@ fn parse_with_default(args: &[String], default: Language) -> (Language, Result<C
 }
 
 fn parse_command(lang: Language, args: &[&str]) -> Result<Command, String> {
+    let mut selected = None;
+    let mut filtered = Vec::new();
+    let mut words = args.iter().copied().peekable();
+    while let Some(word) = words.next() {
+        let value = if word == "--gpu" {
+            words.next_if(|s| !s.starts_with('-'))
+        } else if let Some(v) = word.strip_prefix("--gpu=") {
+            Some(v)
+        } else {
+            filtered.push(word);
+            continue;
+        };
+        if selected.is_some() {
+            return Err(text!(lang, cli.duplicate, name = "--gpu"));
+        }
+        selected = Some(value.and_then(GpuChoice::parse).ok_or_else(|| {
+            text!(lang, cli.gpu_invalid, value = value.unwrap_or("")).to_string()
+        })?);
+    }
+    let args = filtered.as_slice();
+    if selected.is_some()
+        && !args
+            .first()
+            .is_some_and(|s| matches!(*s, "--render" | "--smoke-test" | "--list-backends"))
+    {
+        return Err(text!(lang, cli.gpu_mode).into());
+    }
+    let gpu = selected.unwrap_or_default();
     let Some((mode, rest)) = args.split_first() else {
         return Ok(Command::Launcher);
     };
     match *mode {
         "--help" | "-h" => no_extra(lang, mode, rest).map(|()| Command::Help),
         "--version" | "--v" | "-V" | "-v" => no_extra(lang, mode, rest).map(|()| Command::Version),
-        "--list-backends" | "--render" | "--smoke-test" if matches!(rest, [s] if is_help(s)) => {
+        "--list-gpus" | "--list-backends" | "--render" | "--smoke-test" if matches!(rest, [s] if is_help(s)) => {
             Ok(Command::Help)
         }
-        "--list-backends" => no_extra(lang, mode, rest).map(|()| Command::List),
+        "--list-gpus" => no_extra(lang, mode, rest).map(|()| Command::Gpus),
+        "--list-backends" => no_extra(lang, mode, rest).map(|()| Command::List(selected)),
         "--render" | "--smoke-test" => {
             let (name, options) = rest.split_first().ok_or_else(|| {
                 text!(
@@ -132,8 +206,11 @@ fn parse_command(lang: Language, args: &[&str]) -> Result<Command, String> {
             if matches!(options, [s] if is_help(s)) {
                 return Ok(Command::Help);
             }
+            if backend == Backend::Software && gpu != GpuChoice::Auto {
+                return Err(text!(lang, error.software_gpu).into());
+            }
             if *mode == "--smoke-test" {
-                return no_extra(lang, mode, options).map(|()| Command::Smoke(backend));
+                return no_extra(lang, mode, options).map(|()| Command::Smoke(backend, gpu));
             }
             let (mut width, mut height, mut vsync) = (None, None, None);
             let mut args = options.iter().copied();
@@ -174,6 +251,7 @@ fn parse_command(lang: Language, args: &[&str]) -> Result<Command, String> {
                 );
             }
             Ok(Command::Render {
+                gpu,
                 backend,
                 width: width.unwrap_or(DEFAULT_WIDTH),
                 height: height.unwrap_or(DEFAULT_HEIGHT),
@@ -195,6 +273,7 @@ mod tests {
         assert_eq!(
             parse_args(&["--render", "d3d11"]),
             Ok(Command::Render {
+                gpu: GpuChoice::Auto,
                 backend: Backend::D3d11,
                 width: 1024,
                 height: 576,
@@ -211,6 +290,7 @@ mod tests {
                 "--width=1280"
             ]),
             Ok(Command::Render {
+                gpu: GpuChoice::Auto,
                 backend: Backend::OpenGl,
                 width: 1280,
                 height: 720,

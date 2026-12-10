@@ -1,9 +1,12 @@
 use crate::{
     i18n::{Language, text},
-    native::{Result as RenderResult, Vertex},
+    native::{Mesh, Result as RenderResult, Vertex, View},
     ui_font::UiFont,
 };
-use std::{collections::HashMap, sync::OnceLock};
+use std::{
+    collections::HashMap,
+    sync::{Arc, OnceLock},
+};
 
 pub(super) const SPEED_MIN: f32 = 0.0;
 pub(super) const SPEED_MAX: f32 = 100.0;
@@ -98,27 +101,14 @@ impl ShapeMenuLayout {
     }
 }
 
-fn to_clip_position(x: f32, y: f32, width: f32, height: f32) -> [f32; 2] {
-    let center_x = width * 0.5;
-    let center_y = height * 0.5;
-    [(x - center_x) / center_x, (center_y - y) / center_y]
-}
-
 fn add_rect(
     vertices: &mut Vec<Vertex>,
     x: f32,
     y: f32,
     rect_width: f32,
     rect_height: f32,
-    canvas_width: f32,
-    canvas_height: f32,
-    angle: f32,
     color: [f32; 4],
 ) {
-    let center_x = canvas_width * 0.5;
-    let center_y = canvas_height * 0.5;
-    let cos = angle.cos();
-    let sin = angle.sin();
     let points = [
         [x, y],
         [x + rect_width, y],
@@ -128,22 +118,7 @@ fn add_rect(
     let order = [0_usize, 1, 2, 0, 2, 3];
 
     for index in order {
-        let [point_x, point_y] = points[index];
-        let dx = point_x - center_x;
-        let dy = center_y - point_y;
-        let rotated_x = dx * cos - dy * sin;
-        let rotated_y = dx * sin + dy * cos;
-        let rotated_screen_x = center_x + rotated_x;
-        let rotated_screen_y = center_y - rotated_y;
-        vertices.push(Vertex {
-            position: to_clip_position(
-                rotated_screen_x,
-                rotated_screen_y,
-                canvas_width,
-                canvas_height,
-            ),
-            color,
-        });
+        vertices.push(Vertex::overlay(points[index], color));
     }
 }
 
@@ -166,7 +141,8 @@ struct HudState {
 pub(super) struct HudCache {
     font: Option<UiFont>,
     last: Option<HudState>,
-    mesh: Vec<Vertex>,
+    model: Option<(Shape, Vec<Vertex>)>,
+    mesh: Arc<[Vertex]>,
 }
 
 pub(super) fn make_vertices(
@@ -185,21 +161,7 @@ pub(super) fn make_vertices(
     settings: SettingsView,
     speed_input: Option<&str>,
     fps: f32,
-) -> RenderResult<Vec<Vertex>> {
-    let mut vertices = Vec::with_capacity(160_000);
-
-    if let Some(lines) = globe_data(shape) {
-        draw_globe(&mut vertices, width, height, rotation, lines);
-    } else {
-        let (points, edges) = polyhedron_geometry(shape);
-        let poly_rotation = if shape.is_flat() {
-            Quat::from_axis_angle([0.0, 0.0, 1.0], flat_angle)
-        } else {
-            rotation
-        };
-        draw_polyhedron(&mut vertices, width, height, poly_rotation, &points, &edges);
-    }
-
+) -> RenderResult<Mesh> {
     if hud
         .font
         .as_ref()
@@ -222,12 +184,23 @@ pub(super) fn make_vertices(
         fps: fps.round() as u32,
     };
     if hud.last.as_ref() != Some(&state) {
-        hud.mesh.clear();
-        paint_hud(&mut hud.mesh, hud.font.as_mut().unwrap(), &state)?;
+        if hud.model.as_ref().is_none_or(|(s, _)| *s != shape) {
+            hud.model = Some((shape, model_edges(shape)));
+        }
+        let mut vertices = hud.model.as_ref().unwrap().1.clone();
+        paint_hud(&mut vertices, hud.font.as_mut().unwrap(), &state)?;
+        hud.mesh = vertices.into();
         hud.last = Some(state);
     }
-    vertices.extend_from_slice(&hud.mesh);
-    Ok(vertices)
+    let q = if shape.is_flat() {
+        Quat::from_axis_angle([0., 0., 1.], flat_angle)
+    } else {
+        rotation
+    };
+    Ok(Mesh {
+        vertices: hud.mesh.clone(),
+        view: View::new([q.x, q.y, q.z, q.w], width, height),
+    })
 }
 
 fn paint_hud(vertices: &mut Vec<Vertex>, font: &mut UiFont, state: &HudState) -> RenderResult<()> {
@@ -244,7 +217,6 @@ fn paint_hud(vertices: &mut Vec<Vertex>, font: &mut UiFont, state: &HudState) ->
         ref speed_input,
         fps,
     } = *state;
-    let canvas = [width, height];
     let ink = [0.90, 0.91, 0.92, 1.];
     let muted = [0.72, 0.74, 0.76, 1.];
     let stroke = [0.36, 0.38, 0.40, 1.];
@@ -262,31 +234,26 @@ fn paint_hud(vertices: &mut Vec<Vertex>, font: &mut UiFont, state: &HudState) ->
     .enumerate()
     {
         let x = width - PANEL_MARGIN - font.width(text)?;
-        font.draw(vertices, text, x, 24. + i as f32 * 21., muted, canvas)?;
+        font.draw(vertices, text, x, 24. + i as f32 * 21., muted)?;
     }
     let left = panel_left(width);
     let top = panel_top(height);
     let [reset, toggle] = panel_buttons(left, top);
     let box_control = |out: &mut Vec<Vertex>, rect: HudRect| {
-        add_rect(
-            out, rect.x, rect.y, rect.w, rect.h, width, height, 0., stroke,
-        );
+        add_rect(out, rect.x, rect.y, rect.w, rect.h, stroke);
         add_rect(
             out,
             rect.x + 1.,
             rect.y + 1.,
             rect.w - 2.,
             rect.h - 2.,
-            width,
-            height,
-            0.,
             fill,
         );
     };
     let button = |out: &mut Vec<Vertex>, font: &mut UiFont, rect: HudRect, label: &str| {
         box_control(out, rect);
         let x = rect.x + (rect.w - font.width(label)?) * 0.5;
-        font.draw(out, label, x, rect.y + rect.h * 0.5, ink, canvas)
+        font.draw(out, label, x, rect.y + rect.h * 0.5, ink)
     };
     if settings == SettingsView::Hidden {
         return button(vertices, font, toggle, text!(lang, render.expand));
@@ -298,9 +265,6 @@ fn paint_hud(vertices: &mut Vec<Vertex>, font: &mut UiFont, state: &HudState) ->
         top - 5.,
         PANEL_W + 10.,
         PANEL_H + 10.,
-        width,
-        height,
-        0.,
         [0.07, 0.07, 0.07, 0.93],
     );
 
@@ -320,7 +284,6 @@ fn paint_hud(vertices: &mut Vec<Vertex>, font: &mut UiFont, state: &HudState) ->
         left + 8.,
         dropdown_y + 11.,
         ink,
-        canvas,
     )?;
     let arrow = left + PANEL_W - 13.;
     add_line(
@@ -330,8 +293,6 @@ fn paint_hud(vertices: &mut Vec<Vertex>, font: &mut UiFont, state: &HudState) ->
         arrow,
         dropdown_y + 13.,
         1.3,
-        width,
-        height,
         muted,
     );
     add_line(
@@ -341,8 +302,6 @@ fn paint_hud(vertices: &mut Vec<Vertex>, font: &mut UiFont, state: &HudState) ->
         arrow + 4.,
         dropdown_y + 9.,
         1.3,
-        width,
-        height,
         muted,
     );
 
@@ -354,8 +313,6 @@ fn paint_hud(vertices: &mut Vec<Vertex>, font: &mut UiFont, state: &HudState) ->
     push_panel_toggle(
         vertices,
         font,
-        width,
-        height,
         left,
         panel_row_y(top, 1),
         vsync_label,
@@ -372,8 +329,6 @@ fn paint_hud(vertices: &mut Vec<Vertex>, font: &mut UiFont, state: &HudState) ->
     push_panel_toggle(
         vertices,
         font,
-        width,
-        height,
         left,
         panel_row_y(top, 2),
         spin_label,
@@ -390,8 +345,6 @@ fn paint_hud(vertices: &mut Vec<Vertex>, font: &mut UiFont, state: &HudState) ->
     push_panel_toggle(
         vertices,
         font,
-        width,
-        height,
         left,
         panel_row_y(top, 3),
         reverse_label,
@@ -410,34 +363,13 @@ fn paint_hud(vertices: &mut Vec<Vertex>, font: &mut UiFont, state: &HudState) ->
         left + 24.,
         speed_row_y + 9.,
         ink,
-        canvas,
     )?;
     let track_left = left + 24.0;
     let track_width = PANEL_W - 24.0;
     let ratio = ((speed - SPEED_MIN) / (SPEED_MAX - SPEED_MIN)).clamp(0.0, 1.0);
     let bar_y = speed_row_y + 22.0;
-    add_rect(
-        vertices,
-        track_left,
-        bar_y,
-        track_width,
-        2.0,
-        width,
-        height,
-        0.0,
-        stroke,
-    );
-    add_rect(
-        vertices,
-        track_left,
-        bar_y,
-        track_width * ratio,
-        2.0,
-        width,
-        height,
-        0.0,
-        ink,
-    );
+    add_rect(vertices, track_left, bar_y, track_width, 2.0, stroke);
+    add_rect(vertices, track_left, bar_y, track_width * ratio, 2.0, ink);
 
     button(vertices, font, reset, text!(lang, render.reset))?;
     button(vertices, font, toggle, text!(lang, render.collapse))?;
@@ -453,9 +385,6 @@ fn paint_hud(vertices: &mut Vec<Vertex>, font: &mut UiFont, state: &HudState) ->
                     cell.y + 1.,
                     1.,
                     menu.bounds.h - 2.,
-                    width,
-                    height,
-                    0.,
                     stroke,
                 );
             }
@@ -466,9 +395,6 @@ fn paint_hud(vertices: &mut Vec<Vertex>, font: &mut UiFont, state: &HudState) ->
                     cell.y + 1.,
                     cell.w - 4.,
                     cell.h - 2.,
-                    width,
-                    height,
-                    0.,
                     [0.21, 0.23, 0.25, 1.],
                 );
             }
@@ -478,14 +404,13 @@ fn paint_hud(vertices: &mut Vec<Vertex>, font: &mut UiFont, state: &HudState) ->
                 cell.x + MENU_TEXT_INSET,
                 cell.y + cell.h * 0.5,
                 ink,
-                canvas,
             )?;
         }
     }
     Ok(())
 }
 
-pub(crate) fn sample_mesh() -> RenderResult<Vec<Vertex>> {
+pub(crate) fn sample_mesh() -> RenderResult<Mesh> {
     make_vertices(
         &mut HudCache::default(),
         Language::current(),
@@ -520,8 +445,6 @@ pub(super) fn panel_row_y(top: f32, index: usize) -> f32 {
 fn push_panel_toggle(
     vertices: &mut Vec<Vertex>,
     font: &mut UiFont,
-    width: f32,
-    height: f32,
     left: f32,
     row_y: f32,
     label: &str,
@@ -530,26 +453,13 @@ fn push_panel_toggle(
     stroke: [f32; 4],
 ) -> RenderResult<()> {
     let cb = 16.0_f32;
-    add_rect(
-        vertices,
-        left,
-        row_y + 1.,
-        cb,
-        cb,
-        width,
-        height,
-        0.,
-        stroke,
-    );
+    add_rect(vertices, left, row_y + 1., cb, cb, stroke);
     add_rect(
         vertices,
         left + 1.,
         row_y + 2.,
         cb - 2.,
         cb - 2.,
-        width,
-        height,
-        0.,
         [0.10, 0.11, 0.12, 1.],
     );
     if checked {
@@ -560,8 +470,6 @@ fn push_panel_toggle(
             left + 7.,
             row_y + 12.,
             1.6,
-            width,
-            height,
             ink,
         );
         add_line(
@@ -571,19 +479,10 @@ fn push_panel_toggle(
             left + 13.,
             row_y + 5.,
             1.6,
-            width,
-            height,
             ink,
         );
     }
-    font.draw(
-        vertices,
-        label,
-        left + cb + 8.,
-        row_y + 9.,
-        ink,
-        [width, height],
-    )
+    font.draw(vertices, label, left + cb + 8., row_y + 9., ink)
 }
 
 pub(super) fn speed_from_x(x: f32, track_left: f32, track_width: f32) -> f32 {
@@ -617,17 +516,6 @@ impl Quat {
             y: self.w * rhs.y - self.x * rhs.z + self.y * rhs.w + self.z * rhs.x,
             z: self.w * rhs.z + self.x * rhs.y - self.y * rhs.x + self.z * rhs.w,
         }
-    }
-
-    fn rotate(self, v: [f32; 3]) -> [f32; 3] {
-        let tx = 2.0 * (self.y * v[2] - self.z * v[1]);
-        let ty = 2.0 * (self.z * v[0] - self.x * v[2]);
-        let tz = 2.0 * (self.x * v[1] - self.y * v[0]);
-        [
-            v[0] + self.w * tx + (self.y * tz - self.z * ty),
-            v[1] + self.w * ty + (self.z * tx - self.x * tz),
-            v[2] + self.w * tz + (self.x * ty - self.y * tx),
-        ]
     }
 }
 
@@ -980,47 +868,31 @@ fn polyhedron_geometry(shape: Shape) -> (Vec<[f32; 3]>, Vec<(usize, usize)>) {
     }
 }
 
-fn draw_polyhedron(
-    vertices: &mut Vec<Vertex>,
-    width: f32,
-    height: f32,
-    rotation: Quat,
-    points: &[[f32; 3]],
-    edges: &[(usize, usize)],
-) {
-    let radius = width.min(height) * 0.32;
-    let cx = width * 0.5;
-    let cy = height * 0.5;
-    let focal = 3.0_f32;
-
-    let mut projected: Vec<(f32, f32, f32)> = Vec::with_capacity(points.len());
-    for p in points {
-        let rotated = rotation.rotate(*p);
-        let persp = focal / (focal - rotated[2]);
-        projected.push((
-            cx + rotated[0] * radius * persp,
-            cy - rotated[1] * radius * persp,
-            rotated[2],
-        ));
+fn model_edges(shape: Shape) -> Vec<Vertex> {
+    let mut vertices = Vec::new();
+    if let Some(lines) = globe_data(shape) {
+        let sphere = |p: &[f32; 2]| {
+            let (lon, lat) = (p[0].to_radians(), p[1].to_radians());
+            [lat.cos() * lon.sin(), lat.sin(), lat.cos() * lon.cos()]
+        };
+        for (paths, brightness) in [(globe_graticule().as_slice(), 0.35), (lines, 0.85)] {
+            for path in paths {
+                let mut points = path.iter().map(sphere);
+                if let Some(mut a) = points.next() {
+                    for b in points {
+                        vertices.extend(Vertex::edge(a, b, brightness));
+                        a = b;
+                    }
+                }
+            }
+        }
+    } else {
+        let (points, edges) = polyhedron_geometry(shape);
+        for (i, j) in edges {
+            vertices.extend(Vertex::edge(points[i], points[j], -1.));
+        }
     }
-
-    for &(i, j) in edges {
-        let (x1, y1, z1) = projected[i];
-        let (x2, y2, z2) = projected[j];
-        let depth = ((z1 + z2) * 0.5 + 1.0) * 0.5;
-        let shade = 0.3 + 0.7 * depth.clamp(0.0, 1.0);
-        add_line(
-            vertices,
-            x1,
-            y1,
-            x2,
-            y2,
-            2.0,
-            width,
-            height,
-            [shade, shade, shade, 1.0],
-        );
-    }
+    vertices
 }
 
 static GLOBE_MAP1: OnceLock<Vec<Vec<[f32; 2]>>> = OnceLock::new();
@@ -1189,90 +1061,6 @@ fn push_unique_point(points: &mut Vec<[f32; 2]>, point: [f32; 2]) {
     }
 }
 
-fn project_lonlat(
-    lonlat: [f32; 2],
-    rotation: Quat,
-    radius: f32,
-    cx: f32,
-    cy: f32,
-    focal: f32,
-) -> (f32, f32, f32) {
-    let lon = lonlat[0].to_radians();
-    let lat = lonlat[1].to_radians();
-    let point = [lat.cos() * lon.sin(), lat.sin(), lat.cos() * lon.cos()];
-    let rotated = rotation.rotate(point);
-    let persp = focal / (focal - rotated[2]);
-    (
-        cx + rotated[0] * radius * persp,
-        cy - rotated[1] * radius * persp,
-        rotated[2],
-    )
-}
-
-fn draw_globe(
-    vertices: &mut Vec<Vertex>,
-    width: f32,
-    height: f32,
-    rotation: Quat,
-    lines: &[Vec<[f32; 2]>],
-) {
-    let radius = width.min(height) * 0.32;
-    let cx = width * 0.5;
-    let cy = height * 0.5;
-    let focal = 3.0_f32;
-
-    for line in globe_graticule() {
-        draw_globe_line(
-            vertices, line, rotation, radius, cx, cy, focal, width, height, 0.35,
-        );
-    }
-    for line in lines {
-        draw_globe_line(
-            vertices, line, rotation, radius, cx, cy, focal, width, height, 0.85,
-        );
-    }
-}
-
-fn draw_globe_line(
-    vertices: &mut Vec<Vertex>,
-    line: &[[f32; 2]],
-    rotation: Quat,
-    radius: f32,
-    cx: f32,
-    cy: f32,
-    focal: f32,
-    width: f32,
-    height: f32,
-    brightness: f32,
-) {
-    let mut projected = line
-        .iter()
-        .map(|&p| project_lonlat(p, rotation, radius, cx, cy, focal));
-    let Some(mut previous) = projected.next() else {
-        return;
-    };
-    for b in projected {
-        let a = previous;
-        previous = b;
-        if a.2 <= 0.0 || b.2 <= 0.0 {
-            continue;
-        }
-        let depth = ((a.2 + b.2) * 0.5).clamp(0.0, 1.0);
-        let shade = (0.2 + brightness * depth).clamp(0.0, 1.0);
-        add_line(
-            vertices,
-            a.0,
-            a.1,
-            b.0,
-            b.1,
-            2.0,
-            width,
-            height,
-            [shade, shade, shade, 1.0],
-        );
-    }
-}
-
 fn add_line(
     vertices: &mut Vec<Vertex>,
     x1: f32,
@@ -1280,8 +1068,6 @@ fn add_line(
     x2: f32,
     y2: f32,
     thickness: f32,
-    canvas_width: f32,
-    canvas_height: f32,
     color: [f32; 4],
 ) {
     let dx = x2 - x1;
@@ -1298,9 +1084,6 @@ fn add_line(
     let order = [0_usize, 1, 2, 0, 2, 3];
     for index in order {
         let [px, py] = corners[index];
-        vertices.push(Vertex {
-            position: to_clip_position(px, py, canvas_width, canvas_height),
-            color,
-        });
+        vertices.push(Vertex::overlay([px, py], color));
     }
 }

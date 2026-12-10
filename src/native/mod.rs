@@ -3,6 +3,7 @@ mod d3d11;
 mod d3d12;
 mod d3d9;
 mod dxgi;
+mod geometry;
 mod opengl;
 mod software;
 mod vulkan;
@@ -24,17 +25,16 @@ pub(crate) type SurfaceSize = winit::dpi::PhysicalSize<u32>;
 const BACKGROUND: f32 = 18.0 / 255.0;
 const CLEAR: [f32; 4] = [BACKGROUND, BACKGROUND, BACKGROUND, 1.0];
 
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub(crate) struct Vertex {
-    pub position: [f32; 2],
-    pub color: [f32; 4],
-}
+pub(crate) use dxgi::{Adapter, adapters};
+pub(crate) use geometry::{Mesh, Vertex, View};
 
 pub(crate) trait Surface {
     fn configure(&mut self, width: u32, height: u32, vsync: bool) -> Result<()>;
     /// 返回 false 表示已跳过当前帧，例如正在重建交换链
-    fn draw(&mut self, vertices: &[Vertex]) -> Result<bool>;
+    fn draw(&mut self, mesh: &Mesh) -> Result<bool>;
+    fn gpu_name(&self) -> Option<&str> {
+        None
+    }
     fn vsync(&self) -> Option<bool>;
 }
 
@@ -52,14 +52,16 @@ pub(crate) fn create(
     w: u32,
     h: u32,
     sync: bool,
+    wanted: Option<&Adapter>,
 ) -> Result<Box<dyn Surface>> {
     Ok(match api {
-        Backend::D3d12 => Box::new(d3d12::D3d12::new(hwnd, w, h, sync)?),
-        Backend::D3d11 => Box::new(d3d11::D3d11::new(hwnd, w, h, sync)?),
-        Backend::D3d10 => Box::new(d3d10::D3d10::new(hwnd, w, h, sync)?),
-        Backend::D3d9 => Box::new(d3d9::D3d9::new(hwnd, w, h, sync)?),
-        Backend::OpenGl => Box::new(opengl::OpenGl::new(hwnd, w, h, sync)?),
-        Backend::Vulkan => Box::new(vulkan::Vulkan::new(hwnd, w, h, sync)?),
+        Backend::D3d12 => Box::new(d3d12::D3d12::new(hwnd, w, h, sync, wanted)?),
+        Backend::D3d11 => Box::new(d3d11::D3d11::new(hwnd, w, h, sync, wanted)?),
+        Backend::D3d10 => Box::new(d3d10::D3d10::new(hwnd, w, h, sync, wanted)?),
+        Backend::D3d9 => Box::new(d3d9::D3d9::new(hwnd, w, h, sync, wanted)?),
+        Backend::OpenGl => Box::new(opengl::OpenGl::new(hwnd, w, h, sync, wanted)?),
+        Backend::Vulkan => Box::new(vulkan::Vulkan::new(hwnd, w, h, sync, wanted)?),
+        Backend::Software if wanted.is_some() => return Err(text!(error.software_gpu).into()),
         Backend::Software => Box::new(software::Software::new(hwnd, w, h, sync)?),
     })
 }
@@ -118,28 +120,47 @@ impl Drop for ProbeWindow {
     }
 }
 
-pub(crate) fn detect() -> impl Iterator<Item = (Backend, Result<()>)> {
-    Backend::ALL.into_iter().map(|api| (api, probe(api, None)))
+pub(crate) fn detect(
+    wanted: Option<&Adapter>,
+) -> impl Iterator<Item = (Backend, Result<Option<String>>)> {
+    Backend::ALL
+        .into_iter()
+        .filter(move |api| wanted.is_none() || *api != Backend::Software)
+        .map(move |api| (api, probe(api, wanted, None)))
 }
 
-pub(crate) fn probe(api: Backend, exercise_scene: Option<&[Vertex]>) -> Result<()> {
+pub(crate) fn probe(
+    api: Backend,
+    wanted: Option<&Adapter>,
+    exercise_scene: Option<&Mesh>,
+) -> Result<Option<String>> {
     let window = ProbeWindow::new()?;
-    let mut gpu = create(api, window.0, 96, 64, false)?;
-    let vertices = [
-        Vertex {
-            position: [-0.8, -0.8],
-            color: [1., 0., 0., 1.],
-        },
-        Vertex {
-            position: [0., 0.8],
-            color: [0., 1., 0., 1.],
-        },
-        Vertex {
-            position: [0.8, -0.8],
-            color: [0., 0., 1., 1.],
-        },
-    ];
-    let frame = |gpu: &mut dyn Surface, mesh: &[Vertex]| -> Result<()> {
+    if api == Backend::OpenGl
+        && let Some((x, y)) = wanted.and_then(|a| a.output)
+    {
+        unsafe {
+            SetWindowPos(
+                window.0,
+                None,
+                x,
+                y,
+                0,
+                0,
+                SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOSIZE,
+            )?;
+        }
+    }
+    let mut gpu = create(api, window.0, 96, 64, false, wanted)?;
+    let vertices = Mesh {
+        view: View::new([0., 0., 0., 1.], 96., 64.),
+        vertices: [
+            Vertex::overlay([10., 56.], [1., 0., 0., 1.]),
+            Vertex::overlay([48., 8.], [0., 1., 0., 1.]),
+            Vertex::overlay([86., 56.], [0., 0., 1., 1.]),
+        ]
+        .into(),
+    };
+    let frame = |gpu: &mut dyn Surface, mesh: &Mesh| -> Result<()> {
         for _ in 0..8 {
             if gpu.draw(mesh)? {
                 return Ok(());
@@ -168,5 +189,5 @@ pub(crate) fn probe(api: Backend, exercise_scene: Option<&[Vertex]>) -> Result<(
             frame(&mut *gpu, scene)?;
         }
     }
-    Ok(())
+    Ok(gpu.gpu_name().map(str::to_owned))
 }

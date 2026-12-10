@@ -16,7 +16,7 @@ fn save_frame(name: &str, frame: &Frame) {
 fn clipped_quad_blends_shared_edges_once() {
     let mut frame = Frame::new(8, 8).unwrap();
     let corners = [[-2., 2.], [2., 2.], [2., -2.], [-2., -2.]];
-    let quad = [0, 1, 2, 3, 2, 0].map(|i| Vertex {
+    let quad = [0, 1, 2, 3, 2, 0].map(|i| RasterVertex {
         position: corners[i],
         color: [1., 0., 0., 0.5],
     });
@@ -31,15 +31,15 @@ fn clipped_quad_blends_shared_edges_once() {
 fn interpolated_colors_survive_the_gdi_blit() {
     let mut frame = Frame::new(4, 4).unwrap();
     frame.rasterize(&[
-        Vertex {
+        RasterVertex {
             position: [-1., 1.],
             color: [1., 0., 0., 1.],
         },
-        Vertex {
+        RasterVertex {
             position: [1., 1.],
             color: [0., 1., 0., 1.],
         },
-        Vertex {
+        RasterVertex {
             position: [-1., -1.],
             color: [0., 0., 1., 1.],
         },
@@ -87,11 +87,11 @@ fn third_globe_draws_distinct_detail_in_the_cpu_frame() {
         .unwrap()
     };
     let map2 = mesh(Shape::GlobeMap2);
-    frame.rasterize(&map2);
+    frame.draw_mesh(&map2);
     let previous = frame.pixels.clone();
     let map3 = mesh(Shape::GlobeMap3);
-    assert!(map3.len() > map2.len() + 1000);
-    frame.rasterize(&map3);
+    assert!(map3.vertices.len() > map2.vertices.len() + 1000);
+    frame.draw_mesh(&map3);
     let mut changed = 0;
     for y in 100..360 {
         for x in 210..480 {
@@ -143,7 +143,7 @@ fn small_window_draws_each_shape_label_in_its_clickable_area() {
             60.,
         )
         .unwrap();
-        frame.rasterize(&vertices);
+        frame.draw_mesh(&vertices);
         if let Some(name) = preview {
             save_frame(name, &frame);
         }

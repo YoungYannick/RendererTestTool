@@ -5,6 +5,9 @@ aliases = ["en"]
 fallback = true
 
 [launcher]
+gpu = "Graphics a&dapter"
+auto_gpu = "Auto"
+gpu_offline = "Disconnected: {name}"
 title = "Renderer Test Tool"
 backend = "&Graphics backend"
 refresh = "&Refresh"
@@ -69,7 +72,10 @@ Usage: RendererTestTool.exe [--lang <language>] [command]
   --lang <language>        Terminal and GUI language: {languages}. The default, auto, follows the Windows display language
   --help, -h               Show this help
   --version, --v, -V, -v   Print the program version
-  --list-backends          List available backends, one per line
+  --list-backends          Show tested backends for each GPU; software is listed under CPU
+                           With --gpu, print one backend ID per line; --gpu auto uses automatic device selection
+  --list-gpus              List hardware GPUs: index, Windows LUID, name
+  --gpu <index|luid:ID|auto>  Select a GPU for --render, --smoke-test or --list-backends
   --render <backend>       Open an interactive render window (options below)
   --smoke-test <backend>   Test drawing, resizing and VSync in a hidden window; print PASS or FAIL
 
@@ -87,6 +93,8 @@ Examples:
 
 Exit codes: 0 success, 1 runtime failure, 2 invalid arguments"""
 lang_missing = "--lang requires a language. Choices: {languages}"
+gpu_invalid = "Invalid --gpu value '{value}'; use auto or an index or LUID from --list-gpus"
+gpu_mode = "--gpu requires --render, --smoke-test or --list-backends"
 lang_invalid = "Unsupported language for --lang: {value}. Choices: {languages}"
 extra = "{mode} does not accept extra arguments: {arg}"
 backend_missing = "{mode} requires a backend. Available choices: {backends}"
@@ -98,6 +106,7 @@ value_invalid = "Invalid value {value} for {name}; expected an integer from {min
 unknown = "Unknown command: {cmd}"
 usage_error = "Argument error: {error}\nRun RendererTestTool.exe --help --lang {lang} for usage"
 detect_error = "{backend} detection failed: {error}"
+gpu_enumeration_error = "Could not list hardware GPUs: {error}"
 smoke_start = "Testing {id} ({backend}, hidden window)…"
 smoke_fail = "FAIL {id}: {error}"
 smoke_pass = "PASS {id}: drawing, resizing and VSync tests passed ({ms} ms)"
@@ -108,6 +117,13 @@ off = "off"
 windows_only = "Renderer Test Tool runs on Windows only"
 
 [error]
+gpu_mismatch = "Requested {wanted}, but the graphics device reports {actual}"
+gpu_missing = "The selected GPU is not present. Check --list-gpus."
+software_gpu = "Software renders on the CPU and cannot use a selected GPU"
+gl_software = "No hardware OpenGL driver is active"
+gl_gpu = "WGL could not verify the selected GPU for this window. Current renderer: {actual}"
+gl_function = "The OpenGL driver does not provide {name}"
+gl_shader = "OpenGL shader error: {detail}"
 icon = "Invalid embedded application icon"
 map_data = "Could not parse the embedded map JSON"
 window_handle = "Could not get the Win32 window handle"
@@ -118,7 +134,7 @@ glyph_measure = "Could not measure the glyph for ‘{ch}’"
 glyph_bitmap = "Could not rasterize the glyph for ‘{ch}’"
 library = "Could not load system library {name}: {error}"
 no_frame = "No frame could be presented"
-d3d9_create = "Direct3DCreate9 failed"
+d3d9_create = "Direct3DCreate9Ex failed"
 d3d9_device = "No Direct3D 9 hardware acceleration (HAL) device was found"
 dxgi_adapter = "No DXGI hardware adapter was found"
 dxgi_buffer = "Scene exceeds the Direct3D vertex buffer size limit"

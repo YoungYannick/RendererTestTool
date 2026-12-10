@@ -262,6 +262,10 @@ fn launcher_exposes_its_window_class_and_localized_captions() {
         for (window, expected) in [
             (hwnd, text!(launcher.title)),
             (
+                GetDlgItem(Some(hwnd), GPU).unwrap(),
+                text!(launcher.auto_gpu),
+            ),
+            (
                 GetDlgItem(Some(hwnd), REFRESH).unwrap(),
                 text!(launcher.refresh),
             ),
@@ -283,6 +287,51 @@ fn launcher_exposes_its_window_class_and_localized_captions() {
             String::from_utf16_lossy(&name[..len as usize]),
             "RendererTestTool.Launcher"
         );
+    }
+}
+
+#[test]
+fn gpu_choice_survives_reordering_and_never_launches_a_stale_backend() {
+    let hwnd = offscreen_dialog();
+    let card = |id| native::Adapter {
+        id,
+        name: "Same model".into(),
+        output: None,
+    };
+    let (a, b) = (card(0x123), card(0x456));
+    let (old, rx) = mpsc::channel();
+    receive_scan(hwnd, rx);
+    old.send(ScanItem::Adapters(vec![a.clone(), b.clone()]))
+        .unwrap();
+    old.send(ScanItem::Backend(Backend::Software)).unwrap();
+    poll_scan(hwnd);
+    assert_eq!(combo_for(hwnd, GPU, CB_GETCOUNT, 0, 0), 3);
+    combo_for(hwnd, GPU, CB_SETCURSEL, 2, 0);
+    choose_gpu(hwnd);
+    assert!(old.send(ScanItem::Backend(Backend::OpenGl)).is_err());
+    assert!(matches!(render_command(hwnd), Err(Notice::Choose)));
+    let (tx, rx) = mpsc::channel();
+    receive_scan(hwnd, rx);
+    tx.send(ScanItem::Adapters(vec![b.clone(), a.clone()]))
+        .unwrap();
+    tx.send(ScanItem::Backend(Backend::Vulkan)).unwrap();
+    poll_scan(hwnd);
+    apply_language(hwnd);
+    assert_eq!(combo_for(hwnd, GPU, CB_GETCURSEL, 0, 0), 1);
+    let command = render_command(hwnd).ok().unwrap();
+    let args: Vec<_> = command.get_args().filter_map(|s| s.to_str()).collect();
+    assert!(args.windows(2).any(|w| w == ["--gpu", &b.token()]));
+    assert!(args.windows(2).any(|w| w == ["--render", "vulkan"]));
+
+    let (tx, rx) = mpsc::channel();
+    receive_scan(hwnd, rx);
+    tx.send(ScanItem::Adapters(vec![a])).unwrap();
+    drop(tx);
+    poll_scan(hwnd);
+    assert_eq!(combo_for(hwnd, GPU, CB_GETCURSEL, 0, 0), 2);
+    assert!(matches!(render_command(hwnd), Err(Notice::Choose)));
+    unsafe {
+        DestroyWindow(hwnd).unwrap();
     }
 }
 
@@ -333,7 +382,7 @@ fn themed_dialog_has_centered_numeric_edits_without_spinners() {
         let (tx, rx) = mpsc::channel();
         receive_scan(hwnd, rx);
         for api in Backend::ALL {
-            tx.send(api).unwrap();
+            tx.send(ScanItem::Backend(api)).unwrap();
         }
         drop(tx);
         poll_scan(hwnd);
@@ -369,6 +418,8 @@ fn themed_dialog_has_centered_numeric_edits_without_spinners() {
             let refresh = bounds(hwnd, REFRESH);
             assert!((api.top - refresh.top).abs() <= 1 && (api.bottom - refresh.bottom).abs() <= 1);
             let row = refresh.bottom - refresh.top;
+            let gpu = bounds(hwnd, GPU);
+            assert!((gpu.bottom - gpu.top - row).abs() <= 1 && gpu.bottom < api.top);
             let picker = bounds(hwnd, LANGUAGE_PICKER);
             let launch = bounds(hwnd, IDOK.0);
             assert!(picker.right < launch.left && (picker.top - launch.top).abs() <= 1);

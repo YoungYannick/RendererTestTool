@@ -91,7 +91,14 @@ pub(super) fn layout(hwnd: HWND) {
             GetWindowRect(GetDlgItem(Some(hwnd), id).ok()?, &mut r).ok()?;
             Some(r.bottom - r.top)
         };
-        for (id, button) in [(API, REFRESH), (LANGUAGE_PICKER, IDOK.0)] {
+        combo_for(
+            hwnd,
+            GPU,
+            CB_SETDROPPEDWIDTH,
+            dialog_units(hwnd, 300, 0).right as usize,
+            0,
+        );
+        for (id, button) in [(GPU, REFRESH), (API, REFRESH), (LANGUAGE_PICKER, IDOK.0)] {
             let (Some(target), Some(current)) = (height(button), height(id)) else {
                 continue;
             };

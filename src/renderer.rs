@@ -24,6 +24,7 @@ const INITIAL_PITCH: f32 = 30.0_f32.to_radians();
 
 struct RenderWindowApp {
     backend: Backend,
+    wanted: Option<native::Adapter>,
     initial_size: (u32, u32),
     // 显卡资源（尤其是 WGL 和 D3D9）必须在本线程释放，且早于窗口句柄的销毁
     gpu: Option<Box<dyn Surface>>,
@@ -60,6 +61,7 @@ impl RenderWindowApp {
         let now = Instant::now();
         Self {
             backend,
+            wanted: None,
             initial_size,
             gpu: None,
             hud: HudCache::default(),
@@ -95,6 +97,12 @@ impl RenderWindowApp {
         let pos = placement::register_window_position();
         self.assigned = Some(pos);
         let (rgba, w, h) = load_icon_rgba();
+        let origin = self
+            .wanted
+            .as_ref()
+            .filter(|_| self.backend == Backend::OpenGl)
+            .and_then(|a| a.output)
+            .unwrap_or(pos);
         let window = event_loop.create_window(
             Window::default_attributes()
                 .with_title(text!(render.title, backend = self.backend.label()))
@@ -102,7 +110,7 @@ impl RenderWindowApp {
                 .with_class_name(language_windows::RENDER_CLASS)
                 .with_min_inner_size(LogicalSize::new(400, 300))
                 .with_inner_size(LogicalSize::new(self.initial_size.0, self.initial_size.1))
-                .with_position(PhysicalPosition::new(pos.0, pos.1)),
+                .with_position(PhysicalPosition::new(origin.0, origin.1)),
         )?;
         let RawWindowHandle::Win32(handle) = window.window_handle()?.as_raw() else {
             return Err(text!(error.window_handle).into());
@@ -121,7 +129,13 @@ impl RenderWindowApp {
             w,
             h,
             self.vsync,
+            self.wanted.as_ref(),
         )?);
+        if let Some(name) = self.gpu.as_ref().and_then(|g| g.gpu_name()) {
+            use std::io::Write;
+            let _ = writeln!(std::io::stdout(), "GPU: {name}");
+        }
+        window.set_title(&self.title());
         self.configured_size = SurfaceSize::new(w, h);
         self.configured_vsync = self.vsync;
         self.started = Instant::now();
@@ -183,6 +197,13 @@ impl RenderWindowApp {
         Ok(presented)
     }
 
+    fn title(&self) -> String {
+        let title = text!(render.title, backend = self.backend.label());
+        match self.gpu.as_ref().and_then(|g| g.gpu_name()) {
+            Some(name) => format!("{title} — {name}"),
+            None => title,
+        }
+    }
     fn click(&mut self, x: f32, y: f32, size: LogicalSize<f32>) {
         let left = panel_left(size.width);
         let top = panel_top(size.height);
@@ -242,7 +263,7 @@ impl ApplicationHandler<Language> for RenderWindowApp {
     fn user_event(&mut self, _: &ActiveEventLoop, lang: Language) {
         lang.activate();
         if let Some(window) = &self.window {
-            window.set_title(&text!(render.title, backend = self.backend.label()));
+            window.set_title(&self.title());
             window.request_redraw();
         }
     }
@@ -377,9 +398,11 @@ pub fn run_render_window(
     width: u32,
     height: u32,
     vsync: bool,
+    wanted: Option<native::Adapter>,
 ) -> Result<(), String> {
     let events = language_windows::render_event_loop().map_err(|e| e.to_string())?;
     let mut app = RenderWindowApp::new(backend, (width, height), vsync);
+    app.wanted = wanted;
     let result = events.run_app(&mut app);
     if app.assigned.is_some() {
         placement::unregister_window(std::process::id());

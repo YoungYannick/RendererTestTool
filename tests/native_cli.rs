@@ -49,6 +49,8 @@ fn help_and_version_are_available_without_a_render_window() {
         "--render",
         "--smoke-test",
         "--list-backends",
+        "--list-gpus",
+        "--gpu",
         "--width",
         "--height",
         "--vsync",
@@ -88,6 +90,11 @@ fn invalid_arguments_explain_the_problem_on_stderr() {
         (&["--render", "d3d11", "--width=640", "--width=800"], "重复"),
         (&["--smoke-test", "software", "--vsync", "1"], "--vsync"),
         (&["--list-backends", "extra"], "extra"),
+        (&["--list-backends", "--gpu"], "--gpu"),
+        (&["--list-backends", "--gpu=luid:1234"], "luid:1234"),
+        (&["--list-gpus", "--gpu=1"], "--gpu"),
+        (&["--render", "vulkan", "--gpu=1", "--gpu=auto"], "重复"),
+        (&["--smoke-test", "software", "--gpu=0"], "CPU"),
         (&["--version", "extra"], "extra"),
     ] {
         let mut localized = vec!["--lang=zh"];
@@ -120,6 +127,19 @@ fn software_draws_and_resizes_without_a_graphics_device() {
         "{text}"
     );
     assert!(output.stderr.is_empty());
+    assert!(!text.contains("GPU:"));
+}
+
+#[test]
+fn missing_gpu_cannot_fall_back_to_another_device() {
+    let output = run(&["--smoke-test", "d3d11", "--gpu=999999", "--lang=en"]);
+    assert_eq!(output.status.code(), Some(1));
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        error.contains("FAIL d3d11") && error.contains("--list-gpus"),
+        "{error}"
+    );
+    assert!(!String::from_utf8_lossy(&output.stdout).contains("PASS"));
 }
 
 #[test]
@@ -175,7 +195,16 @@ fn global_language_controls_help_errors_and_smoke_results() {
 #[test]
 #[ignore = "需要实际运行本机安装的显卡驱动"]
 fn exercise_every_detected_backend() {
-    let list = run(&["--list-backends"]);
+    let grouped = run(&["--list-backends", "--lang=en"]);
+    assert!(
+        grouped.status.success(),
+        "{}",
+        String::from_utf8_lossy(&grouped.stderr)
+    );
+    let report = String::from_utf8(grouped.stdout).unwrap();
+    let mut rows = report.lines().filter(|line| !line.is_empty());
+
+    let list = run(&["--list-backends", "--gpu=auto"]);
     assert!(list.status.success());
     let names = String::from_utf8(list.stdout).unwrap();
     assert!(
@@ -192,4 +221,53 @@ fn exercise_every_detected_backend() {
         );
         println!("{api}：已绘制场景、调整窗口尺寸并切换垂直同步");
     }
+    let list = run(&["--list-gpus"]);
+    assert!(list.status.success() && list.stderr.is_empty());
+    let cards = String::from_utf8(list.stdout).unwrap();
+    let mut ids = std::collections::HashSet::new();
+    for (i, line) in cards.lines().enumerate() {
+        let fields: Vec<_> = line.splitn(3, '\t').collect();
+        let [index, id, model] = fields[..] else {
+            panic!("无效的显卡记录：{line}")
+        };
+        assert_eq!(index, i.to_string());
+        assert!(!model.is_empty() && id.starts_with("luid:") && id.len() == 21 && ids.insert(id));
+        let by_id = run(&["--list-backends", "--gpu", id]);
+        let by_index = run(&["--gpu", index, "--list-backends"]);
+        assert_eq!(by_id.stdout, by_index.stdout);
+        assert_eq!(by_id.status, by_index.status);
+        let backends = String::from_utf8(by_id.stdout).unwrap();
+        assert_eq!(by_id.status.success(), !backends.is_empty());
+        // 分组必须与按 LUID 独立探测的结果一致，包括没有任何后端的显卡。
+        let title = format!("GPU {index}: {model} [{id}]");
+        assert_eq!(rows.next(), Some(title.as_str()), "{report}");
+        let expected = if backends.is_empty() {
+            "No available backends".to_owned()
+        } else {
+            backends.lines().collect::<Vec<_>>().join(", ")
+        };
+        assert_eq!(
+            rows.next(),
+            Some(format!("  {expected}").as_str()),
+            "{report}"
+        );
+        for api in backends.lines() {
+            assert_ne!(api, "software");
+            let out = run(&["--smoke-test", api, "--gpu", id]);
+            assert!(
+                out.status.success(),
+                "{model} / {api}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            let text = String::from_utf8(out.stdout).unwrap();
+            assert!(
+                text.lines()
+                    .any(|s| s.starts_with("GPU: ") && s.ends_with(&format!("[{id}]"))),
+                "{text}"
+            );
+            assert!(text.contains(&format!("PASS {api}")), "{text}");
+            println!("{model} [{id}] / {api} 通过");
+        }
+    }
+    assert_eq!(rows.collect::<Vec<_>>(), ["CPU", "  software"], "{report}");
 }

@@ -223,19 +223,17 @@ impl UiFont {
         x: f32,
         center_y: f32,
         color: [f32; 4],
-        canvas: [f32; 2],
     ) -> Result<()> {
         let mut pen = (x * self.scale).round() as i32;
         let baseline = (center_y * self.scale).round() as i32 + self.baseline_from_center;
-        let sx = 2.0 / (canvas[0] * self.scale);
-        let sy = 2.0 / (canvas[1] * self.scale);
+        let pixel = self.scale.recip();
         for c in text.chars() {
             let glyph = self.glyph(c)?;
             for s in &glyph.spans {
-                let left = (pen + s.x) as f32 * sx - 1.;
-                let right = (pen + s.x + s.width) as f32 * sx - 1.;
-                let top = 1. - (baseline + s.y) as f32 * sy;
-                let bottom = 1. - (baseline + s.y + s.height) as f32 * sy;
+                let left = (pen + s.x) as f32 * pixel;
+                let right = (pen + s.x + s.width) as f32 * pixel;
+                let top = (baseline + s.y) as f32 * pixel;
+                let bottom = (baseline + s.y + s.height) as f32 * pixel;
                 let mut ink = color;
                 ink[3] *= f32::from(s.coverage) / 64.;
                 out.extend(
@@ -247,10 +245,7 @@ impl UiFont {
                         [right, bottom],
                         [left, bottom],
                     ]
-                    .map(|position| Vertex {
-                        position,
-                        color: ink,
-                    }),
+                    .map(|position| Vertex::overlay(position, ink)),
                 );
             }
             pen += glyph.advance;
@@ -280,7 +275,7 @@ mod tests {
             );
             assert!(font.glyph(' ').unwrap().spans.is_empty());
             let mut vertices = vec![];
-            font.draw(&mut vertices, "帧率：60", 8., 14., [1.; 4], [320., 180.])
+            font.draw(&mut vertices, "帧率：60", 8., 14., [1.; 4])
                 .unwrap();
             assert!(!vertices.is_empty());
             assert!(vertices.iter().all(|v| (0. ..=1.).contains(&v.color[3])));

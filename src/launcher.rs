@@ -8,8 +8,8 @@ use std::{
     os::windows::process::CommandExt,
     process::{Command, Stdio},
     sync::{
-        OnceLock,
-        atomic::{AtomicUsize, Ordering},
+        Arc, OnceLock,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
         mpsc,
     },
 };
@@ -49,19 +49,31 @@ const BACKEND_LABEL: i32 = 109;
 const WIDTH_LABEL: i32 = 110;
 const HEIGHT_LABEL: i32 = 111;
 const LANGUAGE_LABEL: i32 = 112;
+const GPU: i32 = 114;
+const GPU_LABEL: i32 = 115;
 const LAYOUT_FIELDS: u32 = WM_APP + 1;
 const SCAN_READY: u32 = WM_APP + 2;
 
+enum ScanItem {
+    Adapters(Vec<native::Adapter>),
+    Backend(Backend),
+}
 struct Scan {
-    rx: mpsc::Receiver<Backend>,
+    rx: mpsc::Receiver<ScanItem>,
     preferred: Option<Backend>,
     rescan: bool,
+    cancelled: Arc<AtomicBool>,
+}
+impl Drop for Scan {
+    fn drop(&mut self) {
+        self.cancelled.store(true, Ordering::Relaxed);
+    }
 }
 
 // 最后一次通知前先释放发送端，让界面在探测线程正常结束或异常展开时都能发现通道已关闭
 // 工作线程不持有窗口拥有的数据
 struct ScanOutput {
-    tx: Option<mpsc::Sender<Backend>>,
+    tx: Option<mpsc::Sender<ScanItem>>,
     target: isize,
 }
 
@@ -77,8 +89,8 @@ impl ScanOutput {
         }
     }
 
-    fn publish(&self, api: Backend) -> bool {
-        if self.tx.as_ref().is_some_and(|tx| tx.send(api).is_ok()) {
+    fn publish(&self, item: ScanItem) -> bool {
+        if self.tx.as_ref().is_some_and(|tx| tx.send(item).is_ok()) {
             self.wake();
             true
         } else {
@@ -96,6 +108,8 @@ impl Drop for ScanOutput {
 
 thread_local! {
     static SCAN: RefCell<Option<Scan>> = const { RefCell::new(None) };
+    static GPUS: RefCell<Vec<native::Adapter>> = const { RefCell::new(Vec::new()) };
+    static WANTED: RefCell<Option<native::Adapter>> = const { RefCell::new(None) };
     static DARK: Cell<bool> = const { Cell::new(false) };
     static NOTICE: RefCell<Notice> = const { RefCell::new(Notice::Empty) };
 }
@@ -148,6 +162,7 @@ fn apply_language(hwnd: HWND) {
     unsafe {
         let _ = SetWindowTextW(hwnd, &HSTRING::from(text!(lang, launcher.title)));
         for (id, caption) in [
+            (GPU_LABEL, text!(lang, launcher.gpu)),
             (BACKEND_LABEL, text!(lang, launcher.backend)),
             (REFRESH, text!(lang, launcher.refresh)),
             (WIDTH_LABEL, text!(lang, launcher.width)),
@@ -180,7 +195,56 @@ fn apply_language(hwnd: HWND) {
             }
         }
     }
+    fill_gpu_picker(hwnd);
     update_status(hwnd);
+}
+
+fn fill_gpu_picker(hwnd: HWND) {
+    let wanted = WANTED.with_borrow(Clone::clone);
+    let (mut labels, mut row) = GPUS.with_borrow(|cards| {
+        let mut labels = vec![text!(launcher.auto_gpu).to_owned()];
+        labels.extend(
+            cards
+                .iter()
+                .enumerate()
+                .map(|(i, a)| format!("#{i}  {}", a.label())),
+        );
+        let row = wanted
+            .as_ref()
+            .and_then(|w| cards.iter().position(|a| a.id == w.id))
+            .map(|i| i + 1);
+        (labels, row)
+    });
+    if row.is_none()
+        && let Some(w) = wanted
+    {
+        row = Some(labels.len());
+        labels.push(text!(launcher.gpu_offline, name = w.label()));
+    }
+    combo_for(hwnd, GPU, CB_RESETCONTENT, 0, 0);
+    for label in labels {
+        let caption = HSTRING::from(label);
+        combo_for(hwnd, GPU, CB_ADDSTRING, 0, caption.as_ptr() as isize);
+    }
+    combo_for(hwnd, GPU, CB_SETCURSEL, row.unwrap_or(0), 0);
+}
+
+fn choose_gpu(hwnd: HWND) {
+    let row = combo_for(hwnd, GPU, CB_GETCURSEL, 0, 0);
+    let wanted = match row {
+        0 => None,
+        i if i > 0 => match GPUS.with_borrow(|v| v.get(i as usize - 1).cloned()) {
+            Some(card) => Some(card),
+            None => return, // 仍然选中已断开的显卡
+        },
+        _ => return,
+    };
+    if WANTED.with_borrow(|old| old.as_ref().map(|a| a.id) == wanted.as_ref().map(|a| a.id)) {
+        return;
+    }
+    WANTED.replace(wanted);
+    // 旧驱动调用即便稍后才完成，也不能把结果写回新列表
+    scan_now(hwnd);
 }
 
 fn insert_backend(hwnd: HWND, at: usize, api: Backend) -> Option<usize> {
@@ -213,8 +277,10 @@ fn selected(hwnd: HWND) -> Option<Backend> {
     backend_at(hwnd, usize::try_from(combo(hwnd, CB_GETCURSEL, 0, 0)).ok()?)
 }
 
-fn receive_scan(hwnd: HWND, rx: mpsc::Receiver<Backend>) -> Option<Backend> {
-    let preferred = selected(hwnd);
+fn receive_scan(hwnd: HWND, rx: mpsc::Receiver<ScanItem>) -> (Option<Backend>, Arc<AtomicBool>) {
+    let preferred =
+        selected(hwnd).or_else(|| SCAN.with_borrow(|s| s.as_ref().and_then(|s| s.preferred)));
+    let cancelled = Arc::new(AtomicBool::new(false));
     combo(hwnd, CB_RESETCONTENT, 0, 0);
     for id in [API, REFRESH, IDOK.0] {
         enable(hwnd, id, false);
@@ -224,8 +290,9 @@ fn receive_scan(hwnd: HWND, rx: mpsc::Receiver<Backend>) -> Option<Backend> {
         rx,
         preferred,
         rescan: false,
+        cancelled: cancelled.clone(),
     }));
-    preferred
+    (preferred, cancelled)
 }
 
 fn start_scan(hwnd: HWND) {
@@ -237,17 +304,55 @@ fn start_scan(hwnd: HWND) {
     }) {
         return;
     }
+    scan_now(hwnd);
+}
+
+fn scan_now(hwnd: HWND) {
     let (tx, rx) = mpsc::channel();
-    let preferred = receive_scan(hwnd, rx);
+    let (preferred, cancelled) = receive_scan(hwnd, rx);
+    let wanted = WANTED.with_borrow(Clone::clone);
     let output = ScanOutput {
         tx: Some(tx),
         target: hwnd.0 as isize,
     };
     if let Err(e) = std::thread::Builder::new().spawn(move || {
-        let mut jobs = Backend::ALL;
-        // 软件渲染无需显卡驱动，首次检测时排在最前；刷新时优先复查当前选项
-        let software = jobs.iter().position(|&b| b == Backend::Software).unwrap();
-        jobs[..=software].rotate_right(1);
+        let test = |api, card: Option<&native::Adapter>| match native::probe(api, card, None) {
+            Ok(_) => output.publish(ScanItem::Backend(api)),
+            Err(e) => {
+                eprintln!(
+                    "{}",
+                    text!(cli.detect_error, backend = api.label(), error = e)
+                );
+                true
+            }
+        };
+        // 先提供无需等待驱动的 CPU 后端；显卡枚举和驱动探测都在后台执行
+        if wanted.is_none() && !test(Backend::Software, None) {
+            return;
+        }
+        let current = match native::adapters() {
+            Ok(cards) => {
+                let current = wanted
+                    .as_ref()
+                    .and_then(|w| cards.iter().find(|a| a.id == w.id))
+                    .cloned();
+                if !output.publish(ScanItem::Adapters(cards)) {
+                    return;
+                }
+                current
+            }
+            Err(e) => {
+                eprintln!("{e}");
+                None
+            }
+        };
+        if wanted.is_some() && current.is_none() {
+            return;
+        }
+        let mut jobs: Vec<_> = Backend::ALL
+            .into_iter()
+            .filter(|&api| api != Backend::Software)
+            .collect();
         if let Some(i) = jobs.iter().position(|&b| Some(b) == preferred) {
             jobs[..=i].rotate_right(1);
         }
@@ -257,13 +362,8 @@ fn start_scan(hwnd: HWND) {
                 let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
             }
             while let Some(&api) = jobs.get(next.fetch_add(1, Ordering::Relaxed)) {
-                match native::probe(api, None) {
-                    Ok(()) if !output.publish(api) => break, // 对话框已关闭
-                    Ok(()) => (),
-                    Err(e) => eprintln!(
-                        "{}",
-                        text!(cli.detect_error, backend = api.label(), error = e)
-                    ),
+                if cancelled.load(Ordering::Relaxed) || !test(api, current.as_ref()) {
+                    break;
                 }
             }
         };
@@ -300,7 +400,15 @@ fn poll_scan(hwnd: HWND) {
         return;
     };
     let mut added = false;
-    for api in new {
+    for item in new {
+        let api = match item {
+            ScanItem::Adapters(cards) => {
+                GPUS.replace(cards);
+                fill_gpu_picker(hwnd);
+                continue;
+            }
+            ScanItem::Backend(api) => api,
+        };
         let id = Backend::ALL.iter().position(|&b| b == api).unwrap() as isize;
         let count = combo(hwnd, CB_GETCOUNT, 0, 0).max(0) as usize;
         let at = (0..count)
@@ -328,7 +436,7 @@ fn poll_scan(hwnd: HWND) {
     }
 }
 
-fn launch(hwnd: HWND) -> Result<(), Notice> {
+fn render_command(hwnd: HWND) -> Result<Command, Notice> {
     let api = selected(hwnd).ok_or(Notice::Choose)?;
     unsafe {
         let value = |id, min, max| -> Result<u32, Notice> {
@@ -339,7 +447,11 @@ fn launch(hwnd: HWND) -> Result<(), Notice> {
             }
             Ok(v)
         };
-        Command::new(std::env::current_exe().map_err(Notice::LaunchError)?)
+        let mut command = Command::new(std::env::current_exe().map_err(Notice::LaunchError)?);
+        if let Some(card) = WANTED.with_borrow(Clone::clone) {
+            command.args(["--gpu", &card.token()]);
+        }
+        command
             .env(GUI_RENDER_ENV, "1")
             .env(
                 language_windows::LAUNCHER_ENV,
@@ -365,10 +477,13 @@ fn launch(hwnd: HWND) -> Result<(), Notice> {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
-            .creation_flags(0x0800_0000)
-            .spawn()
-            .map_err(Notice::LaunchError)?;
+            .creation_flags(0x0800_0000);
+        Ok(command)
     }
+}
+
+fn launch(hwnd: HWND) -> Result<(), Notice> {
+    render_command(hwnd)?.spawn().map_err(Notice::LaunchError)?;
     Ok(())
 }
 
@@ -407,6 +522,7 @@ fn apply_theme(hwnd: HWND, dark: bool) {
             PCWSTR::null()
         };
         for id in [
+            GPU,
             API,
             REFRESH,
             WIDTH,
@@ -417,13 +533,13 @@ fn apply_theme(hwnd: HWND, dark: bool) {
             IDOK.0,
         ] {
             if let Ok(control) = GetDlgItem(Some(hwnd), id) {
-                let class = if dark && matches!(id, API | LANGUAGE_PICKER) {
+                let class = if dark && matches!(id, API | GPU | LANGUAGE_PICKER) {
                     w!("DarkMode_CFD")
                 } else {
                     name
                 };
                 let _ = SetWindowTheme(control, class, None);
-                if matches!(id, API | LANGUAGE_PICKER) {
+                if matches!(id, API | GPU | LANGUAGE_PICKER) {
                     let mut info = COMBOBOXINFO {
                         cbSize: size_of::<COMBOBOXINFO>() as u32,
                         ..Default::default()
@@ -474,6 +590,8 @@ unsafe extern "system" fn dialog(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
                         Ok(()) => status(hwnd, Notice::Opened),
                         Err(notice) => status(hwnd, notice),
                     }
+                } else if id == GPU && (wp.0 >> 16) as u32 == CBN_SELCHANGE {
+                    choose_gpu(hwnd);
                 } else if id == LANGUAGE_PICKER && (wp.0 >> 16) as u32 == CBN_SELCHANGE {
                     let row = combo_for(hwnd, id, CB_GETCURSEL, 0, 0);
                     if row >= 0
@@ -527,7 +645,7 @@ unsafe extern "system" fn dialog(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
                 fields::layout(hwnd);
                 1
             }
-            WM_DRAWITEM if matches!(wp.0 as i32, API | LANGUAGE_PICKER) => {
+            WM_DRAWITEM if matches!(wp.0 as i32, API | GPU | LANGUAGE_PICKER) => {
                 fields::draw_combo(hwnd, &*(lp.0 as *const DRAWITEMSTRUCT));
                 1
             }
@@ -565,6 +683,8 @@ unsafe extern "system" fn dialog(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
 }
 
 fn initialize_fields(hwnd: HWND) {
+    WANTED.replace(None);
+    GPUS.with_borrow_mut(Vec::clear);
     fields::attach_edits(hwnd);
     fields::update_status_font(hwnd);
     for lang in Language::all() {
@@ -681,29 +801,29 @@ mod tests {
             };
             let tx = begin();
             assert!(!enabled(IDOK.0));
-            tx.send(Backend::Software).unwrap();
+            tx.send(ScanItem::Backend(Backend::Software)).unwrap();
             poll_scan(hwnd);
             assert_eq!(selected(hwnd), Some(Backend::Software));
-            tx.send(Backend::D3d9).unwrap();
+            tx.send(ScanItem::Backend(Backend::D3d9)).unwrap();
             poll_scan(hwnd);
             assert_eq!(selected(hwnd), Some(Backend::D3d9));
             assert!(enabled(IDOK.0));
-            tx.send(Backend::Vulkan).unwrap();
+            tx.send(ScanItem::Backend(Backend::Vulkan)).unwrap();
             drop(tx);
             poll_scan(hwnd);
             assert_eq!(combo(hwnd, CB_GETCOUNT, 0, 0), 3);
             combo(hwnd, CB_SETCURSEL, 1, 0);
 
             let tx = begin();
-            tx.send(Backend::OpenGl).unwrap();
-            tx.send(Backend::Vulkan).unwrap();
+            tx.send(ScanItem::Backend(Backend::OpenGl)).unwrap();
+            tx.send(ScanItem::Backend(Backend::Vulkan)).unwrap();
             drop(tx);
             poll_scan(hwnd);
             assert_eq!(selected(hwnd), Some(Backend::Vulkan));
             assert_eq!(combo(hwnd, CB_GETCOUNT, 0, 0), 2);
 
             let tx = begin();
-            tx.send(Backend::Software).unwrap();
+            tx.send(ScanItem::Backend(Backend::Software)).unwrap();
             poll_scan(hwnd);
             assert!(enabled(IDOK.0) && !enabled(REFRESH));
             // 确认当前唯一的选项；稍后检测到硬件后端也不应改变用户的选择
@@ -713,8 +833,8 @@ mod tests {
                 WPARAM(((CBN_SELENDOK as usize) << 16) | API as usize),
                 LPARAM(0),
             );
-            tx.send(Backend::Vulkan).unwrap();
-            tx.send(Backend::D3d12).unwrap();
+            tx.send(ScanItem::Backend(Backend::Vulkan)).unwrap();
+            tx.send(ScanItem::Backend(Backend::D3d12)).unwrap();
             drop(tx);
             poll_scan(hwnd);
             assert_eq!(selected(hwnd), Some(Backend::Software));

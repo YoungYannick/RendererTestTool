@@ -1,3 +1,4 @@
+use super::{Adapter, Mesh, View};
 use super::{CLEAR, Result, Surface, SurfaceSize, Vertex, dxgi, system_dll};
 use libloading::Library;
 use std::{ffi::c_void, mem::ManuallyDrop, ptr};
@@ -25,6 +26,7 @@ struct Frame {
 }
 
 pub(super) struct D3d12 {
+    name: String,
     device: ID3D12Device,
     queue: ID3D12CommandQueue,
     chain: IDXGISwapChain3,
@@ -49,13 +51,19 @@ fn pipeline(
     let elements = [
         D3D12_INPUT_ELEMENT_DESC {
             SemanticName: s!("POSITION"),
-            Format: DXGI_FORMAT_R32G32_FLOAT,
+            Format: DXGI_FORMAT_R32G32B32A32_FLOAT,
             ..Default::default()
         },
         D3D12_INPUT_ELEMENT_DESC {
             SemanticName: s!("COLOR"),
             Format: DXGI_FORMAT_R32G32B32A32_FLOAT,
-            AlignedByteOffset: 8,
+            AlignedByteOffset: 16,
+            ..Default::default()
+        },
+        D3D12_INPUT_ELEMENT_DESC {
+            SemanticName: s!("TEXCOORD"),
+            Format: DXGI_FORMAT_R32G32B32A32_FLOAT,
+            AlignedByteOffset: 32,
             ..Default::default()
         },
     ];
@@ -104,7 +112,7 @@ fn pipeline(
         },
         InputLayout: D3D12_INPUT_LAYOUT_DESC {
             pInputElementDescs: elements.as_ptr(),
-            NumElements: 2,
+            NumElements: elements.len() as u32,
         },
         PrimitiveTopologyType: D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE,
         NumRenderTargets: 1,
@@ -148,11 +156,11 @@ fn transition(
 }
 
 impl D3d12 {
-    pub fn new(hwnd: HWND, w: u32, h: u32, sync: bool) -> Result<Self> {
+    pub fn new(hwnd: HWND, w: u32, h: u32, sync: bool, wanted: Option<&Adapter>) -> Result<Self> {
         let dll = system_dll("d3d12.dll")?;
         unsafe {
             let create = dll.get::<Create>(b"D3D12CreateDevice\0")?;
-            let device = dxgi::hardware_device(|adapter| {
+            let (device, name) = dxgi::hardware_device(wanted, |adapter| {
                 let mut dev = None;
                 create(
                     adapter.as_raw(),
@@ -161,7 +169,9 @@ impl D3d12 {
                     &mut dev,
                 )
                 .ok()?;
-                Ok(dev.unwrap())
+                let dev = dev.unwrap();
+                let id = dev.GetAdapterLuid();
+                Ok((dev, id))
             })?;
             let factory: IDXGIFactory2 = CreateDXGIFactory1()?;
             let mut tearing = BOOL::default();
@@ -228,6 +238,7 @@ impl D3d12 {
             commands.Close()?;
             let fence = device.CreateFence(0, D3D12_FENCE_FLAG_NONE)?;
             let mut this = Self {
+                name,
                 device,
                 queue,
                 chain,
@@ -305,7 +316,11 @@ impl Surface for D3d12 {
         }
         Ok(())
     }
-    fn draw(&mut self, vertices: &[Vertex]) -> Result<bool> {
+    fn gpu_name(&self) -> Option<&str> {
+        Some(&self.name)
+    }
+    fn draw(&mut self, mesh: &Mesh) -> Result<bool> {
+        let vertices = mesh.vertices.as_ref();
         unsafe {
             let i = self.chain.GetCurrentBackBufferIndex() as usize;
             self.wait(self.frames[i].last_use)?;
@@ -361,6 +376,12 @@ impl Surface for D3d12 {
                 height: h,
             } = self.size;
             cmd.SetGraphicsRootSignature(&self.root);
+            cmd.SetGraphicsRoot32BitConstants(
+                0,
+                (size_of::<View>() / 4) as u32,
+                (&raw const mesh.view).cast(),
+                0,
+            );
             cmd.RSSetViewports(&[D3D12_VIEWPORT {
                 Width: w as f32,
                 Height: h as f32,

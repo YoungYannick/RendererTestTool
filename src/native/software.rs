@@ -1,4 +1,4 @@
-use super::{CLEAR, Result, Surface, SurfaceSize, Vertex};
+use super::{CLEAR, Mesh, Result, Surface, SurfaceSize, Vertex, View};
 use crate::i18n::text;
 use windows::Win32::{
     Foundation::{HWND, RECT},
@@ -30,8 +30,8 @@ impl Surface for Software {
         Ok(())
     }
 
-    fn draw(&mut self, vertices: &[Vertex]) -> Result<bool> {
-        self.frame.rasterize(vertices);
+    fn draw(&mut self, mesh: &Mesh) -> Result<bool> {
+        self.frame.draw_mesh(mesh);
         unsafe {
             let dc = GetDC(Some(self.hwnd));
             if dc.is_invalid() {
@@ -55,6 +55,57 @@ impl Surface for Software {
 struct Frame {
     size: SurfaceSize,
     pixels: Vec<u32>,
+}
+
+#[derive(Clone, Copy)]
+struct RasterVertex {
+    position: [f32; 2],
+    color: [f32; 4],
+}
+
+// 只有 Software 使用此顶点阶段；所有硬件后端接收原始模型端点与相机参数
+fn project(v: Vertex, view: View) -> RasterVertex {
+    let [sx, sy, r, _] = view.viewport;
+    let [x, y, _, style] = v.position;
+    if style == 0. {
+        return RasterVertex {
+            position: [x * sx - 1., 1. - y * sy],
+            color: v.color,
+        };
+    }
+    let [qx, qy, qz, qw] = view.rotation;
+    let rotate = |[x, y, z, _]: [f32; 4]| {
+        let (tx, ty, tz) = (
+            2. * (qy * z - qz * y),
+            2. * (qz * x - qx * z),
+            2. * (qx * y - qy * x),
+        );
+        [
+            x + qw * tx + qy * tz - qz * ty,
+            y + qw * ty + qz * tx - qx * tz,
+            z + qw * tz + qx * ty - qy * tx,
+        ]
+    };
+    let (a, b) = (rotate(v.position), rotate(v.other));
+    let z = 0.5 * (a[2] + b[2]);
+    let shade = if style < 0. {
+        0.3 + 0.7 * ((z + 1.) * 0.5).clamp(0., 1.)
+    } else {
+        (0.2 + style * z).clamp(0., 1.)
+    };
+    let position = if style > 0. && a[2].min(b[2]) <= 0. {
+        [2., 2.]
+    } else {
+        let (ka, kb) = (3. * r / (3. - a[2]), 3. * r / (3. - b[2]));
+        let (x, y) = (a[0] * ka, a[1] * ka);
+        let (dx, dy) = (b[0] * kb - x, b[1] * kb - y);
+        let n = v.other[3] / (dx * dx + dy * dy).sqrt().max(0.0001);
+        [(x - dy * n) * sx, (y + dx * n) * sy]
+    };
+    RasterVertex {
+        position,
+        color: [shade, shade, shade, v.color[3]],
+    }
 }
 
 impl Frame {
@@ -114,14 +165,21 @@ impl Frame {
         }
     }
 
-    fn rasterize(&mut self, vertices: &[Vertex]) {
+    fn draw_mesh(&mut self, mesh: &Mesh) {
+        self.pixels.fill(pack(CLEAR));
+        for tri in mesh.vertices.as_chunks::<3>().0 {
+            self.triangle(tri.map(|v| project(v, mesh.view)));
+        }
+    }
+    #[cfg(test)]
+    fn rasterize(&mut self, vertices: &[RasterVertex]) {
         self.pixels.fill(pack(CLEAR));
         for &triangle in vertices.as_chunks::<3>().0 {
             self.triangle(triangle);
         }
     }
 
-    fn triangle(&mut self, mut v: [Vertex; 3]) {
+    fn triangle(&mut self, mut v: [RasterVertex; 3]) {
         let w = self.size.width as usize;
         let h = self.size.height as usize;
         // 将顶点对齐到同一套亚像素网格，使相邻三角形在公共边上的覆盖一致

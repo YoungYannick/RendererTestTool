@@ -1,3 +1,4 @@
+use super::{Adapter, Mesh, View};
 use super::{CLEAR, Result, Surface, SurfaceSize, Vertex, dxgi, system_dll};
 use libloading::Library;
 use std::{ffi::c_void, ptr};
@@ -21,6 +22,8 @@ type Create = unsafe extern "system" fn(
 ) -> HRESULT;
 
 pub(super) struct D3d10 {
+    name: String,
+    constants: ID3D10Buffer,
     device: ID3D10Device,
     chain: IDXGISwapChain,
     target: Option<ID3D10RenderTargetView>,
@@ -40,11 +43,11 @@ pub(super) struct D3d10 {
 }
 
 impl D3d10 {
-    pub fn new(hwnd: HWND, w: u32, h: u32, sync: bool) -> Result<Self> {
+    pub fn new(hwnd: HWND, w: u32, h: u32, sync: bool, wanted: Option<&Adapter>) -> Result<Self> {
         let dll = system_dll("d3d10.dll")?;
         unsafe {
             let create = dll.get::<Create>(b"D3D10CreateDeviceAndSwapChain\0")?;
-            let (device, chain) = dxgi::hardware_device(|adapter| {
+            let ((device, chain), name) = dxgi::hardware_device(wanted, |adapter| {
                 let (mut dev, mut swap) = (None, None);
                 create(
                     adapter.as_raw(),
@@ -57,7 +60,9 @@ impl D3d10 {
                     &mut dev,
                 )
                 .ok()?;
-                Ok((dev.unwrap(), swap.unwrap()))
+                let dev = dev.unwrap();
+                let id = dxgi::device_luid(&dev)?;
+                Ok(((dev, swap.unwrap()), id))
             })?;
             let (mut vs, mut ps, mut layout, mut raster) = (None, None, None, None);
             device.CreateVertexShader(dxgi::VS4, Some(&mut vs))?;
@@ -66,13 +71,19 @@ impl D3d10 {
                 &[
                     D3D10_INPUT_ELEMENT_DESC {
                         SemanticName: s!("POSITION"),
-                        Format: DXGI_FORMAT_R32G32_FLOAT,
+                        Format: DXGI_FORMAT_R32G32B32A32_FLOAT,
                         ..Default::default()
                     },
                     D3D10_INPUT_ELEMENT_DESC {
                         SemanticName: s!("COLOR"),
                         Format: DXGI_FORMAT_R32G32B32A32_FLOAT,
-                        AlignedByteOffset: 8,
+                        AlignedByteOffset: 16,
+                        ..Default::default()
+                    },
+                    D3D10_INPUT_ELEMENT_DESC {
+                        SemanticName: s!("TEXCOORD"),
+                        Format: DXGI_FORMAT_R32G32B32A32_FLOAT,
+                        AlignedByteOffset: 32,
                         ..Default::default()
                     },
                 ],
@@ -109,7 +120,21 @@ impl D3d10 {
             device.IASetInputLayout(layout.as_ref());
             device.RSSetState(raster.as_ref());
             device.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+            let mut constants = None;
+            device.CreateBuffer(
+                &D3D10_BUFFER_DESC {
+                    ByteWidth: size_of::<View>() as u32,
+                    Usage: D3D10_USAGE_DEFAULT,
+                    BindFlags: D3D10_BIND_CONSTANT_BUFFER.0 as u32,
+                    ..Default::default()
+                },
+                None,
+                Some(&mut constants),
+            )?;
+            device.VSSetConstantBuffers(0, Some(std::slice::from_ref(&constants)));
             let mut this = Self {
+                name,
+                constants: constants.unwrap(),
                 device,
                 chain,
                 target: None,
@@ -166,9 +191,21 @@ impl Surface for D3d10 {
         Ok(())
     }
 
-    fn draw(&mut self, vertices: &[Vertex]) -> Result<bool> {
+    fn gpu_name(&self) -> Option<&str> {
+        Some(&self.name)
+    }
+    fn draw(&mut self, mesh: &Mesh) -> Result<bool> {
+        let vertices = mesh.vertices.as_ref();
         let bytes = size_of_val(vertices);
         unsafe {
+            self.device.UpdateSubresource(
+                &self.constants,
+                0,
+                None,
+                (&raw const mesh.view).cast(),
+                0,
+                0,
+            );
             if self.buffer.is_none() || bytes > self.capacity as usize {
                 self.capacity = dxgi::capacity(bytes)?;
                 let mut buffer = None;

@@ -1,7 +1,8 @@
-use super::{CLEAR, Result, Surface, Vertex, system_dll};
+use super::{Adapter, CLEAR, Mesh, Result, Surface, Vertex, system_dll};
+mod program;
 use crate::i18n::text;
 use libloading::Library;
-use std::ffi::{c_char, c_void};
+use std::ffi::{CStr, c_char, c_void};
 use std::mem::offset_of;
 use windows::{
     Win32::{
@@ -30,6 +31,7 @@ entry_points! {
     glClearColor(f32,f32,f32,f32), glClear(u32), glViewport(i32,i32,i32,i32),
     glEnable(u32), glBlendFunc(u32,u32), glEnableClientState(u32), glVertexPointer(i32,u32,i32,*const c_void),
     glColorPointer(i32,u32,i32,*const c_void), glDrawArrays(u32,i32,i32), glGetError() -> u32,
+    glTexCoordPointer(i32,u32,i32,*const c_void), glGetString(u32)->*const c_char,
 }
 type SwapInterval = unsafe extern "system" fn(i32) -> BOOL;
 
@@ -43,6 +45,8 @@ impl Drop for WindowDc {
 }
 
 pub(super) struct OpenGl {
+    program: Option<program::Program>,
+    name: String,
     gl: Gl,
     dc: WindowDc,
     context: HGLRC,
@@ -51,7 +55,7 @@ pub(super) struct OpenGl {
 }
 
 impl OpenGl {
-    pub fn new(hwnd: HWND, w: u32, h: u32, sync: bool) -> Result<Self> {
+    pub fn new(hwnd: HWND, w: u32, h: u32, sync: bool, wanted: Option<&Adapter>) -> Result<Self> {
         let gl = Gl::load()?;
         unsafe {
             let dc = WindowDc(hwnd, GetDC(Some(hwnd)));
@@ -79,11 +83,16 @@ impl OpenGl {
                 return Err(text!(error.wgl_rgba).into());
             }
             SetPixelFormat(dc.1, format, &actual)?;
+            if actual.dwFlags.contains(PFD_GENERIC_FORMAT) {
+                return Err(text!(error.gl_software).into());
+            }
             let context = (gl.wglCreateContext)(dc.1);
             if context.is_invalid() {
                 return Err(Error::from_thread().into());
             }
             let mut this = Self {
+                name: String::new(),
+                program: None,
                 gl,
                 dc,
                 context,
@@ -91,6 +100,57 @@ impl OpenGl {
                 sync: None,
             };
             (this.gl.wglMakeCurrent)(this.dc.1, context).ok()?;
+            let string = |key| {
+                let p = (this.gl.glGetString)(key);
+                if p.is_null() {
+                    String::new()
+                } else {
+                    CStr::from_ptr(p).to_string_lossy().into_owned()
+                }
+            };
+            let name = string(GL_RENDERER);
+            if name.is_empty()
+                || [
+                    "gdi generic",
+                    "llvmpipe",
+                    "softpipe",
+                    "swiftshader",
+                    "swrast",
+                    "software rasterizer",
+                    "basic render",
+                    "lavapipe",
+                ]
+                .iter()
+                .any(|s| name.to_ascii_lowercase().contains(s))
+            {
+                return Err(text!(error.gl_software).into());
+            }
+            let mut id = None;
+            if string(GL_EXTENSIONS)
+                .split_ascii_whitespace()
+                .any(|s| s == "GL_EXT_memory_object_win32" || s == "GL_EXT_semaphore_win32")
+            {
+                let addr = (this.gl.wglGetProcAddress)(c"glGetUnsignedBytevEXT".as_ptr());
+                if !matches!(addr as isize, -1..=3) {
+                    let get = std::mem::transmute::<
+                        *const c_void,
+                        unsafe extern "system" fn(u32, *mut u8),
+                    >(addr);
+                    let mut bytes = [0; 8];
+                    get(0x9599, bytes.as_mut_ptr());
+                    if (this.gl.glGetError)() == GL_NO_ERROR && bytes != [0; 8] {
+                        id = Some(u64::from_le_bytes(bytes));
+                    }
+                }
+            }
+            if wanted.is_some_and(|a| Some(a.id) != id) {
+                return Err(text!(error.gl_gpu, actual = name).into());
+            }
+            this.name = match id {
+                Some(id) => format!("{name} [luid:{id:016x}]"),
+                None => name,
+            };
+            this.program = Some(program::Program::new(&this.gl)?);
             let proc = (this.gl.wglGetProcAddress)(c"wglSwapIntervalEXT".as_ptr());
             // 某些 Windows 显卡驱动用很小的整数代替空指针，表示扩展函数不可用
             if !matches!(proc as isize, -1..=3) {
@@ -98,6 +158,7 @@ impl OpenGl {
             }
             (this.gl.glEnableClientState)(GL_VERTEX_ARRAY);
             (this.gl.glEnableClientState)(GL_COLOR_ARRAY);
+            (this.gl.glEnableClientState)(GL_TEXTURE_COORD_ARRAY);
             (this.gl.glEnable)(GL_BLEND);
             (this.gl.glBlendFunc)(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
             (this.gl.glClearColor)(CLEAR[0], CLEAR[1], CLEAR[2], CLEAR[3]);
@@ -105,12 +166,20 @@ impl OpenGl {
             Ok(this)
         }
     }
-    fn draw_back_buffer(&self, vertices: &[Vertex]) -> Result<()> {
+    fn draw_back_buffer(&self, mesh: &Mesh) -> Result<()> {
+        let vertices = mesh.vertices.as_ref();
+        self.program.as_ref().unwrap().set_view(&mesh.view);
         unsafe {
             (self.gl.glClear)(GL_COLOR_BUFFER_BIT);
             let base = vertices.as_ptr().cast::<u8>();
             let stride = size_of::<Vertex>() as i32;
-            (self.gl.glVertexPointer)(2, GL_FLOAT, stride, base.cast());
+            (self.gl.glVertexPointer)(4, GL_FLOAT, stride, base.cast());
+            (self.gl.glTexCoordPointer)(
+                4,
+                GL_FLOAT,
+                stride,
+                base.wrapping_add(offset_of!(Vertex, other)).cast(),
+            );
             (self.gl.glColorPointer)(
                 4,
                 GL_FLOAT,
@@ -138,7 +207,10 @@ impl Surface for OpenGl {
         }
         Ok(())
     }
-    fn draw(&mut self, vertices: &[Vertex]) -> Result<bool> {
+    fn gpu_name(&self) -> Option<&str> {
+        Some(&self.name)
+    }
+    fn draw(&mut self, vertices: &Mesh) -> Result<bool> {
         self.draw_back_buffer(vertices)?;
         unsafe {
             SwapBuffers(self.dc.1)?;
@@ -153,6 +225,7 @@ impl Surface for OpenGl {
 impl Drop for OpenGl {
     fn drop(&mut self) {
         unsafe {
+            drop(self.program.take());
             let _ = (self.gl.wglMakeCurrent)(HDC::default(), HGLRC::default());
             let _ = (self.gl.wglDeleteContext)(self.context);
         }
@@ -181,7 +254,7 @@ mod tests {
                 SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
             )?;
         }
-        let gpu = match OpenGl::new(window.0, 640, 360, false) {
+        let gpu = match OpenGl::new(window.0, 640, 360, false, None) {
             Ok(gpu) => gpu,
             Err(e) => {
                 eprintln!("跳过帧缓冲区回读：{e}");
@@ -216,6 +289,25 @@ mod tests {
             "帧率文字的边缘应有抗锯齿产生的过渡色：{shades:?}"
         );
         crate::preview::save("render.png", &img);
+        unsafe {
+            (gpu.gl.glViewport)(0, 0, 96, 64);
+        }
+        super::super::geometry::tests::check_quarter_turn(|mesh| unsafe {
+            gpu.draw_back_buffer(mesh)?;
+            let mut pixels = vec![0u8; 96 * 64];
+            type Read = unsafe extern "system" fn(i32, i32, i32, i32, u32, u32, *mut c_void);
+            gpu.gl._dll.get::<Read>(b"glReadPixels\0")?(
+                0,
+                0,
+                96,
+                64,
+                GL_RED,
+                GL_UNSIGNED_BYTE,
+                pixels.as_mut_ptr().cast(),
+            );
+            assert_eq!((gpu.gl.glGetError)(), GL_NO_ERROR);
+            Ok(pixels.chunks_exact(96).rev().flatten().copied().collect())
+        })?;
         Ok(())
     }
 }

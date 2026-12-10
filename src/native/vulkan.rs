@@ -1,3 +1,4 @@
+use super::{Adapter, Mesh, View};
 use super::{CLEAR, Result, Surface, SurfaceSize, Vertex, system_dll};
 use crate::i18n::text;
 use ash::{Device, Entry, Instance, khr, vk};
@@ -6,6 +7,8 @@ use std::{ffi::CStr, io::Cursor, ptr, rc::Rc};
 use windows::Win32::{Foundation::HWND, System::LibraryLoader::GetModuleHandleW};
 
 struct Root {
+    core_ids: bool,
+    ext_ids: Option<khr::get_physical_device_properties2::Instance>,
     instance: Instance,
     surface_api: khr::surface::Instance,
     surface: vk::SurfaceKHR,
@@ -18,13 +21,35 @@ impl Root {
             let entry = Entry::from_static_fn(ash::StaticFn {
                 get_instance_proc_addr: *dll.get(b"vkGetInstanceProcAddr\0")?,
             });
-            let extensions = [
+            let mut extensions = vec![
                 khr::surface::NAME.as_ptr(),
                 khr::win32_surface::NAME.as_ptr(),
             ];
+            let core_ids = entry
+                .try_enumerate_instance_version()?
+                .unwrap_or(vk::API_VERSION_1_0)
+                >= vk::API_VERSION_1_1;
+            let available = entry.enumerate_instance_extension_properties(None)?;
+            let id_extensions = [
+                khr::get_physical_device_properties2::NAME,
+                khr::external_memory_capabilities::NAME,
+            ];
+            let ext_ids = !core_ids
+                && id_extensions.iter().all(|name| {
+                    available
+                        .iter()
+                        .any(|e| CStr::from_ptr(e.extension_name.as_ptr()) == *name)
+                });
+            if ext_ids {
+                extensions.extend(id_extensions.map(CStr::as_ptr));
+            }
             let app = vk::ApplicationInfo::default()
                 .application_name(c"RendererTestTool")
-                .api_version(vk::API_VERSION_1_0);
+                .api_version(if core_ids {
+                    vk::API_VERSION_1_1
+                } else {
+                    vk::API_VERSION_1_0
+                });
             let instance = entry.create_instance(
                 &vk::InstanceCreateInfo::default()
                     .application_info(&app)
@@ -32,6 +57,10 @@ impl Root {
                 None,
             )?;
             let mut root = Self {
+                core_ids,
+                ext_ids: ext_ids.then(|| {
+                    khr::get_physical_device_properties2::Instance::new(&entry, &instance)
+                }),
                 surface_api: khr::surface::Instance::new(&entry, &instance),
                 instance,
                 surface: vk::SurfaceKHR::null(),
@@ -46,6 +75,21 @@ impl Root {
                 )?;
             Ok(root)
         }
+    }
+    fn device_id(&self, device: vk::PhysicalDevice) -> Option<u64> {
+        let mut id = vk::PhysicalDeviceIDProperties::default();
+        let mut props = vk::PhysicalDeviceProperties2::default().push_next(&mut id);
+        unsafe {
+            if self.core_ids {
+                self.instance
+                    .get_physical_device_properties2(device, &mut props);
+            } else {
+                self.ext_ids
+                    .as_ref()?
+                    .get_physical_device_properties2(device, &mut props);
+            }
+        }
+        (id.device_luid_valid == vk::TRUE).then(|| u64::from_le_bytes(id.device_luid))
     }
 }
 impl Drop for Root {
@@ -203,8 +247,13 @@ impl Swap {
                     .dependencies(&dependency),
                 None,
             )?;
-            swap.layout =
-                device.create_pipeline_layout(&vk::PipelineLayoutCreateInfo::default(), None)?;
+            let ranges = [vk::PushConstantRange::default()
+                .stage_flags(vk::ShaderStageFlags::VERTEX)
+                .size(size_of::<View>() as u32)];
+            swap.layout = device.create_pipeline_layout(
+                &vk::PipelineLayoutCreateInfo::default().push_constant_ranges(&ranges),
+                None,
+            )?;
             swap.pipeline = swap.pipeline()?;
             for image in swap.api.get_swapchain_images(chain)? {
                 let view = device.create_image_view(
@@ -272,14 +321,20 @@ impl Swap {
                 vk::VertexInputAttributeDescription {
                     location: 0,
                     binding: 0,
-                    format: vk::Format::R32G32_SFLOAT,
+                    format: vk::Format::R32G32B32A32_SFLOAT,
                     offset: 0,
                 },
                 vk::VertexInputAttributeDescription {
                     location: 1,
                     binding: 0,
                     format: vk::Format::R32G32B32A32_SFLOAT,
-                    offset: 8,
+                    offset: 16,
+                },
+                vk::VertexInputAttributeDescription {
+                    location: 2,
+                    binding: 0,
+                    format: vk::Format::R32G32B32A32_SFLOAT,
+                    offset: 32,
                 },
             ];
             let input = vk::PipelineVertexInputStateCreateInfo::default()
@@ -366,6 +421,7 @@ impl Drop for Swap {
 }
 
 pub(super) struct Vulkan {
+    name: String,
     root: Rc<Root>,
     physical: vk::PhysicalDevice,
     device: Device,
@@ -387,7 +443,7 @@ pub(super) struct Vulkan {
 }
 
 impl Vulkan {
-    pub fn new(hwnd: HWND, w: u32, h: u32, sync: bool) -> Result<Self> {
+    pub fn new(hwnd: HWND, w: u32, h: u32, sync: bool, wanted: Option<&Adapter>) -> Result<Self> {
         let root = Rc::new(Root::new(hwnd)?);
         unsafe {
             let mut devices = root.instance.enumerate_physical_devices()?;
@@ -401,7 +457,24 @@ impl Vulkan {
             });
             let mut last = None;
             for physical in devices {
-                match Self::on_device(root.clone(), physical, w, h, sync) {
+                let props = root.instance.get_physical_device_properties(physical);
+                if !matches!(
+                    props.device_type,
+                    vk::PhysicalDeviceType::DISCRETE_GPU | vk::PhysicalDeviceType::INTEGRATED_GPU
+                ) {
+                    continue;
+                }
+                let luid = root.device_id(physical);
+                if wanted.is_some_and(|a| Some(a.id) != luid) {
+                    continue;
+                }
+                let mut name = CStr::from_ptr(props.device_name.as_ptr())
+                    .to_string_lossy()
+                    .into_owned();
+                if let Some(id) = luid {
+                    name.push_str(&format!(" [luid:{id:016x}]"));
+                }
+                match Self::on_device(root.clone(), physical, w, h, sync, name) {
                     Ok(gpu) => return Ok(gpu),
                     Err(e) => last = Some(e),
                 }
@@ -415,6 +488,7 @@ impl Vulkan {
         w: u32,
         h: u32,
         sync: bool,
+        name: String,
     ) -> Result<Self> {
         unsafe {
             if !root
@@ -471,6 +545,7 @@ impl Vulkan {
                 None,
             )?;
             let mut gpu = Self {
+                name,
                 graphics: device.get_device_queue(families[0], 0),
                 present: device.get_device_queue(families[1], 0),
                 root,
@@ -590,7 +665,11 @@ impl Surface for Vulkan {
         self.sync = sync;
         Ok(())
     }
-    fn draw(&mut self, vertices: &[Vertex]) -> Result<bool> {
+    fn gpu_name(&self) -> Option<&str> {
+        Some(&self.name)
+    }
+    fn draw(&mut self, mesh: &Mesh) -> Result<bool> {
+        let vertices = mesh.vertices.as_ref();
         unsafe {
             if self.dirty || self.swap.is_none() {
                 self.device.device_wait_idle()?;
@@ -646,6 +725,13 @@ impl Surface for Vulkan {
                 .cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, swap.pipeline);
             self.device
                 .cmd_bind_vertex_buffers(cmd, 0, &[self.buffer], &[0]);
+            self.device.cmd_push_constants(
+                cmd,
+                swap.layout,
+                vk::ShaderStageFlags::VERTEX,
+                0,
+                std::slice::from_raw_parts((&raw const mesh.view).cast(), size_of::<View>()),
+            );
             self.device
                 .cmd_draw(cmd, vertices.len().try_into()?, 1, 0, 0);
             self.device.cmd_end_render_pass(cmd);

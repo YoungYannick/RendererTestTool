@@ -58,6 +58,8 @@ fn compile_shaders() {
     println!("cargo:rerun-if-changed=assets/shaders/triangles.hlsl");
     let source = include_bytes!("assets/shaders/triangles.hlsl");
     for (entry, profile, file) in [
+        (c"vs_main", c"vs_3_0", "vs3.dxbc"),
+        (c"ps_main", c"ps_3_0", "ps3.dxbc"),
         (c"vs_main", c"vs_4_0", "vs4.dxbc"),
         (c"ps_main", c"ps_4_0", "ps4.dxbc"),
         (c"vs_main", c"vs_5_0", "vs5.dxbc"),
@@ -65,12 +67,19 @@ fn compile_shaders() {
         (c"ROOTSIG", c"rootsig_1_0", "root.dxbc"),
     ] {
         let (mut code, mut errors) = (None, None);
+        let legacy = [
+            windows::Win32::Graphics::Direct3D::D3D_SHADER_MACRO {
+                Name: PCSTR(c"LEGACY".as_ptr().cast()),
+                Definition: PCSTR(c"1".as_ptr().cast()),
+            },
+            Default::default(),
+        ];
         unsafe {
             if let Err(error) = D3DCompile(
                 source.as_ptr().cast(),
                 source.len(),
                 PCSTR::null(),
-                None,
+                matches!(file, "vs3.dxbc" | "ps3.dxbc").then_some(legacy.as_ptr()),
                 None,
                 PCSTR(entry.as_ptr().cast()),
                 PCSTR(profile.as_ptr().cast()),
@@ -103,9 +112,12 @@ fn compile_shaders() {
     println!("cargo:rerun-if-changed=assets/shaders/triangles.wgsl");
     let module =
         naga::front::wgsl::parse_str(include_str!("assets/shaders/triangles.wgsl")).unwrap();
-    let info = valid::Validator::new(valid::ValidationFlags::all(), valid::Capabilities::empty())
-        .validate(&module)
-        .unwrap();
+    let info = valid::Validator::new(
+        valid::ValidationFlags::all(),
+        valid::Capabilities::IMMEDIATES,
+    )
+    .validate(&module)
+    .unwrap();
     for (stage, entry) in [
         (ShaderStage::Vertex, "vs_main"),
         (ShaderStage::Fragment, "ps_main"),

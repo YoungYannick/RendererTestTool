@@ -5,6 +5,9 @@ font = "Microsoft JhengHei UI"
 aliases = ["zh-Hant", "zh-HK", "zh-MO", "zh-CHT", "cmn-Hant", "cmn-TW", "cmn-HK", "cmn-MO", "yue"]
 
 [launcher]
+gpu = "顯示卡(&D)"
+auto_gpu = "自動"
+gpu_offline = "已中斷連線：{name}"
 title = "圖形後端測試工具"
 backend = "圖形後端(&G)"
 refresh = "重新整理(&R)"
@@ -61,6 +64,8 @@ globe2 = "地球地圖 2"
 globe3 = "地球地圖 3"
 
 [cli]
+gpu_invalid = "--gpu 的值「{value}」無效，請使用 auto 或 --list-gpus 列出的編號或 LUID"
+gpu_mode = "--gpu 僅適用於 --render、--smoke-test 或 --list-backends"
 help = """RendererTestTool {version} — Windows 圖形後端測試工具
 偵測本機可用的圖形 API、查看即時算繪畫面，或在隱藏視窗中確認能否正常繪製。
 
@@ -69,7 +74,10 @@ help = """RendererTestTool {version} — Windows 圖形後端測試工具
   --lang <語言>             終端機和介面的語言：{languages}。預設為 auto，使用 Windows 顯示語言
   --help, -h                顯示使用說明
   --version, --v, -V, -v    顯示版本
-  --list-backends           列出本機可用的後端，每行一個
+  --list-backends           依顯示卡列出實測可用的後端；software 另列於 CPU 下
+                            加上 --gpu 時每行輸出一個後端識別碼；--gpu auto 由各後端自動選擇顯示卡
+  --list-gpus               列出硬體顯示卡的編號、Windows LUID 和名稱
+  --gpu <編號|luid:ID|auto>  為 --render、--smoke-test 或 --list-backends 指定顯示卡
   --render <後端> [選項]    開啟互動式算繪視窗
   --smoke-test <後端>       在隱藏視窗中測試繪製、調整大小及切換垂直同步，輸出 PASS（通過）或 FAIL（失敗）
 
@@ -98,6 +106,7 @@ value_invalid = "{name} 的值 {value} 無效，請輸入 {min} 到 {max} 之間
 unknown = "未知的命令：{cmd}"
 usage_error = "參數錯誤：{error}\n請執行 RendererTestTool.exe --help --lang {lang} 查看使用說明"
 detect_error = "無法偵測 {backend}：{error}"
+gpu_enumeration_error = "無法列舉硬體顯示卡：{error}"
 smoke_start = "正在測試 {id}（{backend}，隱藏視窗）…"
 smoke_fail = "FAIL {id}: 測試失敗：{error}"
 smoke_pass = "PASS {id}：繪製、調整視窗大小及切換垂直同步的測試皆已通過（{ms} 毫秒）"
@@ -108,6 +117,13 @@ off = "關閉"
 windows_only = "圖形後端測試工具僅能在 Windows 上執行"
 
 [error]
+gpu_mismatch = "要求使用 {wanted}，圖形裝置實際回報 {actual}"
+gpu_missing = "找不到指定的顯示卡，請用 --list-gpus 重新查看"
+software_gpu = "軟體算繪僅使用 CPU，無法指定顯示卡"
+gl_software = "沒有可用的硬體 OpenGL 驅動程式"
+gl_gpu = "WGL 無法確認此視窗使用了指定的顯示卡。目前的算繪器：{actual}"
+gl_function = "OpenGL 驅動程式未提供 {name}"
+gl_shader = "OpenGL 著色器錯誤：{detail}"
 icon = "內嵌的程式圖示無效"
 map_data = "無法解析內建地圖的 JSON 資料"
 window_handle = "無法取得 Win32 視窗控制代碼"
@@ -118,7 +134,7 @@ glyph_measure = "無法測量字元「{ch}」的字形"
 glyph_bitmap = "無法產生字元「{ch}」的字形點陣圖"
 library = "無法載入系統程式庫 {name}：{error}"
 no_frame = "無法顯示任何影格"
-d3d9_create = "呼叫 Direct3DCreate9 失敗"
+d3d9_create = "呼叫 Direct3DCreate9Ex 失敗"
 d3d9_device = "找不到 Direct3D 9 硬體加速裝置（HAL）"
 dxgi_adapter = "找不到 DXGI 硬體顯示卡"
 dxgi_buffer = "場景資料超過 Direct3D 頂點緩衝區的大小限制"

@@ -97,28 +97,13 @@ fn run(command: cli::Command) -> native::Result<()> {
         }
         cli::Command::Help => writeln!(out, "{}", cli::help())?,
         cli::Command::Version => writeln!(out, "RendererTestTool {}", cli::VERSION)?,
-        cli::Command::List => {
-            let mut found = false;
-            for (api, result) in native::detect() {
-                match result {
-                    Ok(()) => {
-                        writeln!(out, "{}", api.argument())?;
-                        found = true;
-                    }
-                    Err(e) => {
-                        let _ = writeln!(
-                            io::stderr(),
-                            "{}",
-                            text!(cli.detect_error, backend = api.label(), error = e)
-                        );
-                    }
-                }
-            }
-            if !found {
-                return Err(text!(launcher.none).into());
+        cli::Command::Gpus => {
+            for (i, a) in native::adapters()?.iter().enumerate() {
+                writeln!(out, "{i}\t{}\t{}", a.token(), a.name)?;
             }
         }
-        cli::Command::Smoke(api) => {
+        cli::Command::List(gpu) => cli::backend_list::print(gpu, &mut out)?,
+        cli::Command::Smoke(api, gpu) => {
             let id = api.argument();
             let _ = writeln!(
                 out,
@@ -127,9 +112,16 @@ fn run(command: cli::Command) -> native::Result<()> {
             );
             let _ = out.flush();
             let started = std::time::Instant::now();
-            scene::sample_mesh()
-                .and_then(|mesh| native::probe(api, Some(&mesh)))
+            let actual = gpu
+                .resolve()
+                .and_then(|wanted| {
+                    scene::sample_mesh()
+                        .and_then(|mesh| native::probe(api, wanted.as_ref(), Some(&mesh)))
+                })
                 .map_err(|e| text!(cli.smoke_fail, id = id, error = e))?;
+            if let Some(name) = actual {
+                writeln!(out, "GPU: {name}")?;
+            }
             writeln!(
                 out,
                 "{}",
@@ -141,6 +133,7 @@ fn run(command: cli::Command) -> native::Result<()> {
             width,
             height,
             vsync,
+            gpu,
         } => {
             let _ = writeln!(
                 out,
@@ -153,7 +146,7 @@ fn run(command: cli::Command) -> native::Result<()> {
                     vsync = if vsync { text!(cli.on) } else { text!(cli.off) }
                 )
             );
-            renderer::run_render_window(backend, width, height, vsync)
+            renderer::run_render_window(backend, width, height, vsync, gpu.resolve()?)
                 .map_err(|e| text!(cli.render_failed, backend = backend.label(), error = e))?;
         }
     }
