@@ -528,17 +528,6 @@ pub(super) struct Quat {
     z: f32,
 }
 
-impl Default for Quat {
-    fn default() -> Self {
-        Self {
-            w: 1.,
-            x: 0.,
-            y: 0.,
-            z: 0.,
-        }
-    }
-}
-
 impl From<Quat> for [f32; 4] {
     fn from(q: Quat) -> Self {
         [q.x, q.y, q.z, q.w]
@@ -546,27 +535,6 @@ impl From<Quat> for [f32; 4] {
 }
 
 impl Quat {
-    pub(super) fn normalized(self) -> Self {
-        let n = (self.w * self.w + self.x * self.x + self.y * self.y + self.z * self.z).sqrt();
-        Self {
-            w: self.w / n,
-            x: self.x / n,
-            y: self.y / n,
-            z: self.z / n,
-        }
-    }
-
-    // 两点均在可见球面上，不会互为对跖点
-    pub(super) fn between_visible_points([x, y, z]: [f32; 3], [a, b, c]: [f32; 3]) -> Self {
-        Self {
-            w: 1. + x * a + y * b + z * c,
-            x: y * c - z * b,
-            y: z * a - x * c,
-            z: x * b - y * a,
-        }
-        .normalized()
-    }
-
     pub(super) fn from_axis_angle(axis: [f32; 3], angle: f32) -> Self {
         let (s, c) = (angle * 0.5).sin_cos();
         Self {

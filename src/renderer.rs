@@ -25,7 +25,8 @@ use winit::{
 };
 
 const INITIAL_YAW: f64 = -105.0_f64.to_radians();
-const INITIAL_PITCH: f32 = 30.0_f32.to_radians();
+const INITIAL_PITCH: f64 = 30.0_f64.to_radians();
+const PITCH_LIMIT: f64 = 1.4;
 
 struct RenderWindowApp {
     backend: Backend,
@@ -54,7 +55,7 @@ struct RenderWindowApp {
     reverse: bool,
     speed: f32,
     yaw: f64,
-    pitch: f32,
+    pitch: f64,
     zoom: GlobeZoom,
     shape: Shape,
     tick: Instant,
@@ -169,16 +170,14 @@ impl RenderWindowApp {
             self.yaw = (self.yaw + f64::from(dt * delta / scale.max(1.)))
                 .rem_euclid(std::f64::consts::TAU);
         }
-        let base = Quat::from_axis_angle([1., 0., 0.], self.pitch)
-            .multiply(Quat::from_axis_angle([0., 1., 0.], self.yaw as f32));
-        (
-            if globe {
-                self.zoom.rotation(base)
-            } else {
-                base
-            },
-            scale,
-        )
+        let (yaw, pitch) = if globe {
+            self.zoom.angles(self.yaw, self.pitch)
+        } else {
+            (self.yaw, self.pitch)
+        };
+        let rotation = Quat::from_axis_angle([1., 0., 0.], pitch as f32)
+            .multiply(Quat::from_axis_angle([0., 1., 0.], yaw as f32));
+        (rotation, scale)
     }
 
     fn draw(&mut self) -> native::Result<bool> {
@@ -239,6 +238,17 @@ impl RenderWindowApp {
         }
     }
 
+    fn drag_model(&mut self, from: (f32, f32), to: (f32, f32), size: LogicalSize<f32>) {
+        if self.shape.is_globe() {
+            self.zoom.drag(from, to, size, self.pitch);
+        } else {
+            self.yaw =
+                (self.yaw + f64::from((to.0 - from.0) * 0.01)).rem_euclid(std::f64::consts::TAU);
+            self.pitch =
+                (self.pitch + f64::from(to.1 - from.1) * 0.01).clamp(-PITCH_LIMIT, PITCH_LIMIT);
+        }
+    }
+
     fn scroll(
         &mut self,
         delta: MouseScrollDelta,
@@ -254,7 +264,7 @@ impl RenderWindowApp {
         {
             return false;
         }
-        self.zoom.anchor_at(self.cursor, size);
+        self.zoom.anchor_at(self.cursor, size, self.pitch);
         true
     }
 
@@ -381,13 +391,7 @@ impl ApplicationHandler<Language> for RenderWindowApp {
                 if self.speed_drag {
                     self.speed = speed_from_x(p.x, panel_left(logical.width) + 24., PANEL_W - 24.);
                 } else if let Some((x, y)) = self.drag {
-                    if self.shape.is_globe() {
-                        self.zoom.drag((x, y), (p.x, p.y), logical);
-                    } else {
-                        self.yaw = (self.yaw + f64::from((p.x - x) * 0.01))
-                            .rem_euclid(std::f64::consts::TAU);
-                        self.pitch = (self.pitch + (p.y - y) * 0.01).clamp(-1.4, 1.4);
-                    }
+                    self.drag_model((x, y), (p.x, p.y), logical);
                     self.drag = self.cursor;
                 }
             }
@@ -498,6 +502,93 @@ pub fn run_render_window(
 mod tests {
     use super::*;
 
+    // 从后端实际收到的旋转读取地轴和经度，同时检测横滚和翻过极点的情况
+    fn globe_view_angles(rotation: Quat) -> (f32, f32) {
+        let [x, y, z, w]: [f32; 4] = rotation.into();
+        assert!((2. * (x * y - w * z)).abs() < 1e-5, "地轴发生横滚");
+        let pitch = (2. * (y * z + w * x)).atan2(1. - 2. * (x * x + z * z));
+        let yaw = (2. * (x * z + w * y)).atan2(1. - 2. * (y * y + z * z));
+        (yaw, pitch)
+    }
+
+    #[test]
+    fn vertical_globe_drag_stops_at_the_limit_and_reverses_immediately() {
+        let size = LogicalSize::new(640., 360.);
+        let pitch = |app: &mut RenderWindowApp| globe_view_angles(app.advance_view(0.).0).1;
+        for shape in [
+            Shape::GlobeMap1,
+            Shape::GlobeMap2,
+            Shape::GlobeMap3,
+            Shape::GlobeMap4,
+        ] {
+            for dir in [-1., 1.] {
+                let mut app = RenderWindowApp::new(Backend::Software, (640, 360), false);
+                app.spin = false;
+                app.shape = shape;
+                for _ in 0..25 {
+                    app.drag_model((320., 180.), (320., 180. + dir * 20.), size);
+                    let angle = pitch(&mut app);
+                    assert!(angle.abs() <= 1.4001, "地球竖直拖拽越界：{angle} rad");
+                }
+                assert!((pitch(&mut app) - dir * 1.4).abs() < 0.0001);
+                app.drag_model((320., 180.), (320., 180. - dir * 5.), size);
+                assert!(dir * pitch(&mut app) < 1.399, "反向拖拽未立即离开边界");
+            }
+        }
+    }
+
+    #[test]
+    fn fast_drag_outside_the_globe_stops_at_either_limit_and_still_allows_horizontal_turns() {
+        let size = LogicalSize::new(1200., 900.);
+        for dir in [-1., 1.] {
+            let mut app = RenderWindowApp::new(Backend::Software, (1200, 900), false);
+            app.shape = Shape::GlobeMap1;
+            app.spin = false;
+            let start = (10., 450. - dir * 400.);
+            let end = (10., 450. + dir * 400.);
+            app.drag_model(start, end, size); // 单个事件的位移足以绕过一整圈
+            let (mut last_yaw, pitch) = globe_view_angles(app.advance_view(0.).0);
+            assert!((pitch - dir * 1.4).abs() < 1e-5);
+            let mut turn = 0.;
+            for _ in 0..60 {
+                app.drag_model((600., 450.), (615., 450.), size);
+                let (yaw, pitch) = globe_view_angles(app.advance_view(0.).0);
+                let step = yaw - last_yaw;
+                turn += step.sin().atan2(step.cos());
+                last_yaw = yaw;
+                assert!((pitch - dir * 1.4).abs() < 1e-5);
+            }
+            assert!(turn > std::f32::consts::TAU, "到达边界后仍可横向转过一整圈");
+            app.drag_model(end, (end.0, end.1 - dir * 2.), size);
+            assert!(dir * globe_view_angles(app.advance_view(0.).0).1 < 1.399);
+        }
+    }
+
+    #[test]
+    fn zoom_near_either_pole_respects_the_drag_limit_throughout_the_animation() {
+        let size = LogicalSize::new(640., 360.);
+        for dir in [-1., 1.] {
+            let mut app = RenderWindowApp::new(Backend::Software, (640, 360), false);
+            app.shape = Shape::GlobeMap4;
+            app.pitch = f64::from(dir) * 1.35;
+            app.cursor = Some((320., 180. - dir * 70.));
+            assert!(app.scroll(MouseScrollDelta::LineDelta(0., 40.), 1., size));
+            for _ in 0..120 {
+                let (rotation, _) = app.advance_view(1. / 60.);
+                let pitch = globe_view_angles(rotation).1;
+                assert!((1.3499..=1.4001).contains(&(dir * pitch)));
+                if !app.zoom.moving() {
+                    break;
+                }
+            }
+            assert_eq!(app.zoom.factor(app.shape), MAX_GLOBE_ZOOM);
+            let pitch = globe_view_angles(app.advance_view(0.).0).1;
+            assert!((pitch - dir * 1.4).abs() < 1e-5);
+            app.drag_model((320., 180.), (320., 180. - dir * 100.), size);
+            assert!(dir * globe_view_angles(app.advance_view(0.).0).1 < 1.3999);
+        }
+    }
+
     #[test]
     fn off_center_landmark_stays_under_the_mouse_at_max_zoom_and_during_drag() {
         let size = LogicalSize::new(640., 360.);
@@ -536,7 +627,7 @@ mod tests {
         assert_eq!(app.zoom.factor(app.shape), 1024.);
         let moved = (cursor.0 - 40., cursor.1 + 12.);
         app.drag = Some(cursor);
-        app.zoom.drag(cursor, moved, size);
+        app.drag_model(cursor, moved, size);
         assert!(distance(project(app.advance_view(1. / 60.)), moved) < 0.2);
         app.drag = None;
         let drift = distance(project(app.advance_view(1. / 60.)), moved);
