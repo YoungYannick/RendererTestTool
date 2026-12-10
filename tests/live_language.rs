@@ -151,11 +151,13 @@ fn all_renderers(count: usize, title: &str) {
 #[ignore = "需要允许创建私有 Windows 桌面以测试跨进程窗口"]
 fn launcher_and_running_renderers_change_language_in_place() {
     let mut desktop = Desktop::new();
+    let version = env!("RENDERER_TOOL_VERSION");
+    let english_title = format!("Renderer Test Tool - {version}");
     desktop.start("--lang=en");
     let launcher = wait("英文启动器", || {
         windows_of(LAUNCHER)
             .into_iter()
-            .find(|&w| caption(w) == "Renderer Test Tool")
+            .find(|&w| caption(w) == english_title)
     });
     let control = |id| unsafe { GetDlgItem(Some(launcher), id).unwrap() };
     let command = |id: i32, notification: u32| unsafe {
@@ -206,14 +208,14 @@ fn launcher_and_running_renderers_change_language_in_place() {
     });
     choose("简体中文");
     all_renderers(2, "渲染测试：软件渲染");
-    assert_eq!(caption(launcher), "图形后端测试工具");
+    assert_eq!(caption(launcher), format!("图形后端测试工具 - {version}"));
     assert_eq!(caption(control(107)), "已打开渲染窗口");
     assert_eq!(caption(control(108)), "简体中文");
     assert_eq!(caption(control(103)), "400");
     assert_eq!(send(combo, CB_GETCURSEL, 0, 0), software);
     choose("繁體中文");
     all_renderers(2, "算繪測試：軟體算繪");
-    assert_eq!(caption(launcher), "圖形後端測試工具");
+    assert_eq!(caption(launcher), format!("圖形後端測試工具 - {version}"));
     assert_eq!(caption(control(107)), "已開啟算繪視窗");
     assert_eq!(caption(control(108)), "繁體中文");
     assert_eq!(caption(combo), "軟體算繪");
@@ -222,6 +224,7 @@ fn launcher_and_running_renderers_change_language_in_place() {
     command(IDOK.0, 0);
     choose("English");
     all_renderers(3, "Render test: Software");
+    assert_eq!(caption(launcher), english_title);
     assert_eq!(caption(control(108)), "English");
     set_number(103, "8");
     command(IDOK.0, 0);

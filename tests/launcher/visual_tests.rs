@@ -259,8 +259,9 @@ fn launcher_exposes_its_window_class_and_localized_captions() {
         )
         .unwrap();
         assert!(!class.hIcon.is_invalid() && !class.hIconSm.is_invalid());
+        let title = format!("{} - {}", text!(launcher.title), crate::cli::VERSION);
         for (window, expected) in [
-            (hwnd, text!(launcher.title)),
+            (hwnd, title.as_str()),
             (
                 GetDlgItem(Some(hwnd), GPU).unwrap(),
                 text!(launcher.auto_gpu),

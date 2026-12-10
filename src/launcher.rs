@@ -159,8 +159,9 @@ fn status(hwnd: HWND, notice: Notice) {
 fn apply_language(hwnd: HWND) {
     let lang = Language::current();
     language_windows::set_launcher_language(hwnd, lang);
+    let title = format!("{} - {}", text!(lang, launcher.title), crate::cli::VERSION);
     unsafe {
-        let _ = SetWindowTextW(hwnd, &HSTRING::from(text!(lang, launcher.title)));
+        let _ = SetWindowTextW(hwnd, &HSTRING::from(title));
         for (id, caption) in [
             (GPU_LABEL, text!(lang, launcher.gpu)),
             (BACKEND_LABEL, text!(lang, launcher.backend)),
