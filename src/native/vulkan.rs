@@ -6,16 +6,45 @@ use libloading::Library;
 use std::{ffi::CStr, io::Cursor, ptr, rc::Rc};
 use windows::Win32::{Foundation::HWND, System::LibraryLoader::GetModuleHandleW};
 
+mod dynamic;
+
+fn has_extension(extensions: &[vk::ExtensionProperties], name: &CStr) -> bool {
+    extensions
+        .iter()
+        .any(|e| e.extension_name_as_c_str() == Ok(name))
+}
+
+fn instance_version(loader: u32, ceiling: u32) -> u32 {
+    vk::make_api_version(
+        0,
+        vk::api_version_major(loader),
+        vk::api_version_minor(loader),
+        0,
+    )
+    .min(ceiling)
+}
+
+fn version_label(version: u32) -> String {
+    format!(
+        "{}.{}.{}",
+        vk::api_version_major(version),
+        vk::api_version_minor(version),
+        vk::api_version_patch(version)
+    )
+}
+
 struct Root {
-    core_ids: bool,
-    ext_ids: Option<khr::get_physical_device_properties2::Instance>,
+    loader_version: u32,
+    instance_version: u32,
+    has_device_ids: bool,
+    properties2: Option<khr::get_physical_device_properties2::Instance>,
     instance: Instance,
     surface_api: khr::surface::Instance,
     surface: vk::SurfaceKHR,
     _dll: Library,
 }
 impl Root {
-    fn new(hwnd: HWND) -> Result<Self> {
+    fn new(hwnd: HWND, ceiling: u32) -> Result<Self> {
         unsafe {
             let dll = system_dll("vulkan-1.dll")?;
             let entry = Entry::from_static_fn(ash::StaticFn {
@@ -25,31 +54,25 @@ impl Root {
                 khr::surface::NAME.as_ptr(),
                 khr::win32_surface::NAME.as_ptr(),
             ];
-            let core_ids = entry
+            let loader_version = entry
                 .try_enumerate_instance_version()?
-                .unwrap_or(vk::API_VERSION_1_0)
-                >= vk::API_VERSION_1_1;
+                .unwrap_or(vk::API_VERSION_1_0);
+            let instance_version = instance_version(loader_version, ceiling);
+            let core_properties = instance_version >= vk::API_VERSION_1_1;
             let available = entry.enumerate_instance_extension_properties(None)?;
-            let id_extensions = [
-                khr::get_physical_device_properties2::NAME,
-                khr::external_memory_capabilities::NAME,
-            ];
-            let ext_ids = !core_ids
-                && id_extensions.iter().all(|name| {
-                    available
-                        .iter()
-                        .any(|e| CStr::from_ptr(e.extension_name.as_ptr()) == *name)
-                });
+            let props2 = !core_properties
+                && has_extension(&available, khr::get_physical_device_properties2::NAME);
+            let ext_ids =
+                props2 && has_extension(&available, khr::external_memory_capabilities::NAME);
+            if props2 {
+                extensions.push(khr::get_physical_device_properties2::NAME.as_ptr());
+            }
             if ext_ids {
-                extensions.extend(id_extensions.map(CStr::as_ptr));
+                extensions.push(khr::external_memory_capabilities::NAME.as_ptr());
             }
             let app = vk::ApplicationInfo::default()
                 .application_name(c"RendererTestTool")
-                .api_version(if core_ids {
-                    vk::API_VERSION_1_1
-                } else {
-                    vk::API_VERSION_1_0
-                });
+                .api_version(instance_version);
             let instance = entry.create_instance(
                 &vk::InstanceCreateInfo::default()
                     .application_info(&app)
@@ -57,8 +80,10 @@ impl Root {
                 None,
             )?;
             let mut root = Self {
-                core_ids,
-                ext_ids: ext_ids.then(|| {
+                loader_version,
+                instance_version,
+                has_device_ids: core_properties || ext_ids,
+                properties2: props2.then(|| {
                     khr::get_physical_device_properties2::Instance::new(&entry, &instance)
                 }),
                 surface_api: khr::surface::Instance::new(&entry, &instance),
@@ -77,14 +102,17 @@ impl Root {
         }
     }
     fn device_id(&self, device: vk::PhysicalDevice) -> Option<u64> {
+        if !self.has_device_ids {
+            return None;
+        }
         let mut id = vk::PhysicalDeviceIDProperties::default();
         let mut props = vk::PhysicalDeviceProperties2::default().push_next(&mut id);
         unsafe {
-            if self.core_ids {
+            if self.instance_version >= vk::API_VERSION_1_1 {
                 self.instance
                     .get_physical_device_properties2(device, &mut props);
             } else {
-                self.ext_ids
+                self.properties2
                     .as_ref()?
                     .get_physical_device_properties2(device, &mut props);
             }
@@ -110,6 +138,7 @@ struct Swap {
     pass: vk::RenderPass,
     layout: vk::PipelineLayout,
     pipeline: vk::Pipeline,
+    images: Vec<vk::Image>,
     views: Vec<vk::ImageView>,
     frames: Vec<vk::Framebuffer>,
     // 提交操作完成后，呈现操作可能仍在等待信号量
@@ -214,39 +243,14 @@ impl Swap {
                 pass: vk::RenderPass::null(),
                 layout: vk::PipelineLayout::null(),
                 pipeline: vk::Pipeline::null(),
+                images: vec![],
                 views: vec![],
                 frames: vec![],
                 finished: vec![],
             };
-            let attachments = [vk::AttachmentDescription::default()
-                .format(fmt.format)
-                .samples(vk::SampleCountFlags::TYPE_1)
-                .load_op(vk::AttachmentLoadOp::CLEAR)
-                .store_op(vk::AttachmentStoreOp::STORE)
-                .stencil_load_op(vk::AttachmentLoadOp::DONT_CARE)
-                .stencil_store_op(vk::AttachmentStoreOp::DONT_CARE)
-                .initial_layout(vk::ImageLayout::UNDEFINED)
-                .final_layout(vk::ImageLayout::PRESENT_SRC_KHR)];
-            let colors = [vk::AttachmentReference {
-                attachment: 0,
-                layout: vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
-            }];
-            let subpass = [vk::SubpassDescription::default()
-                .pipeline_bind_point(vk::PipelineBindPoint::GRAPHICS)
-                .color_attachments(&colors)];
-            let dependency = [vk::SubpassDependency::default()
-                .src_subpass(vk::SUBPASS_EXTERNAL)
-                .dst_subpass(0)
-                .src_stage_mask(vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT)
-                .dst_stage_mask(vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT)
-                .dst_access_mask(vk::AccessFlags::COLOR_ATTACHMENT_WRITE)];
-            swap.pass = device.create_render_pass(
-                &vk::RenderPassCreateInfo::default()
-                    .attachments(&attachments)
-                    .subpasses(&subpass)
-                    .dependencies(&dependency),
-                None,
-            )?;
+            if gpu.dynamic.is_none() {
+                swap.pass = Self::render_pass(device, fmt.format)?;
+            }
             let ranges = [vk::PushConstantRange::default()
                 .stage_flags(vk::ShaderStageFlags::VERTEX)
                 .size(size_of::<View>() as u32)];
@@ -254,8 +258,9 @@ impl Swap {
                 &vk::PipelineLayoutCreateInfo::default().push_constant_ranges(&ranges),
                 None,
             )?;
-            swap.pipeline = swap.pipeline()?;
-            for image in swap.api.get_swapchain_images(chain)? {
+            swap.pipeline = swap.pipeline(fmt.format)?;
+            swap.images = swap.api.get_swapchain_images(chain)?;
+            for &image in &swap.images {
                 let view = device.create_image_view(
                     &vk::ImageViewCreateInfo::default()
                         .image(image)
@@ -270,17 +275,19 @@ impl Swap {
                     None,
                 )?;
                 swap.views.push(view);
-                swap.frames.push(
-                    device.create_framebuffer(
-                        &vk::FramebufferCreateInfo::default()
-                            .render_pass(swap.pass)
-                            .attachments(&[view])
-                            .width(extent.width)
-                            .height(extent.height)
-                            .layers(1),
-                        None,
-                    )?,
-                );
+                if gpu.dynamic.is_none() {
+                    swap.frames.push(
+                        device.create_framebuffer(
+                            &vk::FramebufferCreateInfo::default()
+                                .render_pass(swap.pass)
+                                .attachments(&[view])
+                                .width(extent.width)
+                                .height(extent.height)
+                                .layers(1),
+                            None,
+                        )?,
+                    );
+                }
                 swap.finished
                     .push(device.create_semaphore(&vk::SemaphoreCreateInfo::default(), None)?);
             }
@@ -288,7 +295,41 @@ impl Swap {
         }
     }
 
-    fn pipeline(&self) -> Result<vk::Pipeline> {
+    fn render_pass(device: &Device, format: vk::Format) -> Result<vk::RenderPass> {
+        let attachments = [vk::AttachmentDescription::default()
+            .format(format)
+            .samples(vk::SampleCountFlags::TYPE_1)
+            .load_op(vk::AttachmentLoadOp::CLEAR)
+            .store_op(vk::AttachmentStoreOp::STORE)
+            .stencil_load_op(vk::AttachmentLoadOp::DONT_CARE)
+            .stencil_store_op(vk::AttachmentStoreOp::DONT_CARE)
+            .initial_layout(vk::ImageLayout::UNDEFINED)
+            .final_layout(vk::ImageLayout::PRESENT_SRC_KHR)];
+        let colors = [vk::AttachmentReference {
+            attachment: 0,
+            layout: vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
+        }];
+        let subpass = [vk::SubpassDescription::default()
+            .pipeline_bind_point(vk::PipelineBindPoint::GRAPHICS)
+            .color_attachments(&colors)];
+        let dependency = [vk::SubpassDependency::default()
+            .src_subpass(vk::SUBPASS_EXTERNAL)
+            .dst_subpass(0)
+            .src_stage_mask(vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT)
+            .dst_stage_mask(vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT)
+            .dst_access_mask(vk::AccessFlags::COLOR_ATTACHMENT_WRITE)];
+        unsafe {
+            Ok(device.create_render_pass(
+                &vk::RenderPassCreateInfo::default()
+                    .attachments(&attachments)
+                    .subpasses(&subpass)
+                    .dependencies(&dependency),
+                None,
+            )?)
+        }
+    }
+
+    fn pipeline(&self, format: vk::Format) -> Result<vk::Pipeline> {
         let device = &self.device;
         let module = |data: &[u8]| -> Result<vk::ShaderModule> {
             unsafe {
@@ -368,7 +409,7 @@ impl Swap {
                 .dst_alpha_blend_factor(vk::BlendFactor::ONE_MINUS_SRC_ALPHA)
                 .color_write_mask(vk::ColorComponentFlags::RGBA)];
             let blend = vk::PipelineColorBlendStateCreateInfo::default().attachments(&color);
-            let desc = vk::GraphicsPipelineCreateInfo::default()
+            let mut desc = vk::GraphicsPipelineCreateInfo::default()
                 .stages(&stages)
                 .vertex_input_state(&input)
                 .input_assembly_state(&assembly)
@@ -378,6 +419,12 @@ impl Swap {
                 .color_blend_state(&blend)
                 .layout(self.layout)
                 .render_pass(self.pass);
+            let formats = [format];
+            let mut rendering =
+                vk::PipelineRenderingCreateInfo::default().color_attachment_formats(&formats);
+            if self.pass == vk::RenderPass::null() {
+                desc = desc.push_next(&mut rendering);
+            }
             unsafe {
                 let pipelines =
                     device.create_graphics_pipelines(vk::PipelineCache::null(), &[desc], None);
@@ -424,6 +471,8 @@ pub(super) struct Vulkan {
     name: String,
     root: Rc<Root>,
     physical: vk::PhysicalDevice,
+    device_version: u32,
+    dynamic: Option<dynamic::Commands>,
     device: Device,
     families: [u32; 2],
     graphics: vk::Queue,
@@ -444,7 +493,37 @@ pub(super) struct Vulkan {
 
 impl Vulkan {
     pub fn new(hwnd: HWND, w: u32, h: u32, sync: bool, wanted: Option<&Adapter>) -> Result<Self> {
-        let root = Rc::new(Root::new(hwnd)?);
+        Self::from_instance(
+            Root::new(hwnd, vk::API_VERSION_1_1)?,
+            SurfaceSize::new(w, h),
+            sync,
+            wanted,
+            false,
+        )
+    }
+    pub fn with_dynamic_rendering(
+        hwnd: HWND,
+        w: u32,
+        h: u32,
+        sync: bool,
+        wanted: Option<&Adapter>,
+    ) -> Result<Self> {
+        Self::from_instance(
+            Root::new(hwnd, vk::API_VERSION_1_3)?,
+            SurfaceSize::new(w, h),
+            sync,
+            wanted,
+            true,
+        )
+    }
+    fn from_instance(
+        root: Root,
+        size: SurfaceSize,
+        sync: bool,
+        wanted: Option<&Adapter>,
+        dynamic: bool,
+    ) -> Result<Self> {
+        let root = Rc::new(root);
         unsafe {
             let mut devices = root.instance.enumerate_physical_devices()?;
             devices.sort_by_key(|p| {
@@ -474,7 +553,15 @@ impl Vulkan {
                 if let Some(id) = luid {
                     name.push_str(&format!(" [luid:{id:016x}]"));
                 }
-                match Self::on_device(root.clone(), physical, w, h, sync, name) {
+                match Self::on_device(
+                    root.clone(),
+                    physical,
+                    size,
+                    sync,
+                    name,
+                    props.api_version,
+                    dynamic,
+                ) {
                     Ok(gpu) => return Ok(gpu),
                     Err(e) => last = Some(e),
                 }
@@ -485,20 +572,31 @@ impl Vulkan {
     fn on_device(
         root: Rc<Root>,
         physical: vk::PhysicalDevice,
-        w: u32,
-        h: u32,
+        size: SurfaceSize,
         sync: bool,
         name: String,
+        device_version: u32,
+        dynamic: bool,
     ) -> Result<Self> {
         unsafe {
-            if !root
+            let available = root
                 .instance
-                .enumerate_device_extension_properties(physical)?
-                .iter()
-                .any(|e| CStr::from_ptr(e.extension_name.as_ptr()) == khr::swapchain::NAME)
-            {
+                .enumerate_device_extension_properties(physical)?;
+            if !has_extension(&available, khr::swapchain::NAME) {
                 return Err(text!(error.vk_swapchain).into());
             }
+            let mut extensions = vec![khr::swapchain::NAME.as_ptr()];
+            let route = if dynamic {
+                Some(dynamic::Route::for_device(
+                    &root,
+                    physical,
+                    device_version,
+                    &available,
+                    &mut extensions,
+                )?)
+            } else {
+                None
+            };
             let props = root
                 .instance
                 .get_physical_device_queue_family_properties(physical);
@@ -537,15 +635,19 @@ impl Vulkan {
             if families[0] != families[1] {
                 queues.push(q(families[1]));
             }
-            let device = root.instance.create_device(
-                physical,
-                &vk::DeviceCreateInfo::default()
-                    .queue_create_infos(&queues)
-                    .enabled_extension_names(&[khr::swapchain::NAME.as_ptr()]),
-                None,
-            )?;
+            let mut features =
+                vk::PhysicalDeviceDynamicRenderingFeatures::default().dynamic_rendering(true);
+            let mut info = vk::DeviceCreateInfo::default()
+                .queue_create_infos(&queues)
+                .enabled_extension_names(&extensions);
+            if route.is_some() {
+                info = info.push_next(&mut features);
+            }
+            let device = root.instance.create_device(physical, &info, None)?;
             let mut gpu = Self {
                 name,
+                dynamic: route.map(|route| dynamic::Commands::load(route, &root, &device)),
+                device_version,
                 graphics: device.get_device_queue(families[0], 0),
                 present: device.get_device_queue(families[1], 0),
                 root,
@@ -561,7 +663,7 @@ impl Vulkan {
                 capacity: 0,
                 coherent: false,
                 swap: None,
-                size: SurfaceSize::new(w, h),
+                size,
                 sync,
                 dirty: false,
             };
@@ -668,6 +770,19 @@ impl Surface for Vulkan {
     fn gpu_name(&self) -> Option<&str> {
         Some(&self.name)
     }
+    fn api_report(&self) -> Option<String> {
+        let versions = text!(
+            report.vk,
+            loader = version_label(self.root.loader_version),
+            instance = version_label(self.root.instance_version),
+            device = version_label(self.device_version)
+        );
+        let path = match &self.dynamic {
+            Some(dynamic) => text!(report.vk_dynamic, path = dynamic.label()),
+            None => text!(report.vk_basic).to_owned(),
+        };
+        Some(format!("{versions}\n{path}"))
+    }
     fn draw(&mut self, mesh: &Mesh) -> Result<bool> {
         let vertices = mesh.vertices.as_ref();
         unsafe {
@@ -706,21 +821,34 @@ impl Surface for Vulkan {
                 &vk::CommandBufferBeginInfo::default()
                     .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT),
             )?;
-            let clear = [vk::ClearValue {
+            let clear = vk::ClearValue {
                 color: vk::ClearColorValue { float32: CLEAR },
-            }];
-            self.device.cmd_begin_render_pass(
-                cmd,
-                &vk::RenderPassBeginInfo::default()
-                    .render_pass(swap.pass)
-                    .framebuffer(swap.frames[index as usize])
-                    .render_area(vk::Rect2D {
-                        offset: Default::default(),
-                        extent: swap.extent,
-                    })
-                    .clear_values(&clear),
-                vk::SubpassContents::INLINE,
-            );
+            };
+            let area = vk::Rect2D {
+                offset: Default::default(),
+                extent: swap.extent,
+            };
+            let image = index as usize;
+            if let Some(dynamic) = &self.dynamic {
+                dynamic.begin(
+                    &self.device,
+                    cmd,
+                    swap.images[image],
+                    swap.views[image],
+                    area,
+                    clear,
+                );
+            } else {
+                self.device.cmd_begin_render_pass(
+                    cmd,
+                    &vk::RenderPassBeginInfo::default()
+                        .render_pass(swap.pass)
+                        .framebuffer(swap.frames[image])
+                        .render_area(area)
+                        .clear_values(&[clear]),
+                    vk::SubpassContents::INLINE,
+                );
+            }
             self.device
                 .cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, swap.pipeline);
             self.device
@@ -734,7 +862,11 @@ impl Surface for Vulkan {
             );
             self.device
                 .cmd_draw(cmd, vertices.len().try_into()?, 1, 0, 0);
-            self.device.cmd_end_render_pass(cmd);
+            if let Some(dynamic) = &self.dynamic {
+                dynamic.end(&self.device, cmd, swap.images[image]);
+            } else {
+                self.device.cmd_end_render_pass(cmd);
+            }
             self.device.end_command_buffer(cmd)?;
             let finished = [swap.finished[index as usize]];
             self.device.reset_fences(&[self.fence])?;

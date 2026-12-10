@@ -3,7 +3,7 @@ use crate::{Backend, i18n::text, native};
 use std::io::{self, Write};
 
 pub(crate) fn print(gpu: Option<GpuChoice>, out: &mut impl Write) -> native::Result<()> {
-    // 先输出可用后端，再统一写标准错误，以免失败原因插进终端里的显卡分组。
+    // 先输出可用后端，再统一写标准错误，以免失败原因插进终端里的显卡分组
     let mut diagnostics = Vec::new();
     let mut found = false;
     if let Some(choice) = gpu {
@@ -29,12 +29,8 @@ pub(crate) fn print(gpu: Option<GpuChoice>, out: &mut impl Write) -> native::Res
                 text!(cli.gpu_enumeration_error, error = e)
             )?,
         }
-        let cpu = std::iter::once_with(|| {
-            (
-                Backend::Software,
-                native::probe(Backend::Software, None, None),
-            )
-        });
+        let cpu =
+            std::iter::once_with(|| (Backend::Software, native::probe(Backend::Software, None)));
         found |= write_backends(out, &mut diagnostics, Some("CPU"), cpu)?;
     }
     out.flush()?;
@@ -49,7 +45,7 @@ fn write_backends(
     out: &mut impl Write,
     diagnostics: &mut impl Write,
     group: Option<&str>,
-    probes: impl IntoIterator<Item = (Backend, native::Result<Option<String>>)>,
+    probes: impl IntoIterator<Item = (Backend, native::Result<()>)>,
 ) -> io::Result<bool> {
     if let Some(title) = group {
         writeln!(out, "{title}")?;

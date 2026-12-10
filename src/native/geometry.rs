@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
-// 三个 float4 对应所有后端相同的顶点声明。position.w 为 0 表示界面逻辑像素；
-// 负数表示多面体边，正数表示地球线条的亮度。另一端和边的方向用于在顶点阶段展开线宽
+// 三个 float4 对应所有后端相同的顶点声明 position.w 为 0 表示界面逻辑像素；
+// 负数表示多面体边，正数表示地球线条的亮度 另一端和边的方向用于在顶点阶段展开线宽
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub(crate) struct Vertex {
@@ -59,7 +59,7 @@ pub(super) mod tests {
     use super::*;
     use crate::native::Result;
 
-    // 两帧共用同一份三维顶点，只改相机常量。验证变换前后应被点亮和清空的两个互斥区域
+    // 两帧共用同一份三维顶点，只改相机常量 验证变换前后应被点亮和清空的两个互斥区域
     pub(in crate::native) fn check_quarter_turn(
         mut read: impl FnMut(&Mesh) -> Result<Vec<u8>>,
     ) -> Result<()> {

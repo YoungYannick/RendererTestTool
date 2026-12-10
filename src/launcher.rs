@@ -316,7 +316,7 @@ fn scan_now(hwnd: HWND) {
         target: hwnd.0 as isize,
     };
     if let Err(e) = std::thread::Builder::new().spawn(move || {
-        let test = |api, card: Option<&native::Adapter>| match native::probe(api, card, None) {
+        let test = |api, card: Option<&native::Adapter>| match native::probe(api, card) {
             Ok(_) => output.publish(ScanItem::Backend(api)),
             Err(e) => {
                 eprintln!(

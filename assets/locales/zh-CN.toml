@@ -64,41 +64,57 @@ globe2 = "地球地图 2"
 globe3 = "地球地图 3"
 
 [cli]
+profile_invalid = "{backend} 不接受 --profile 值“{value}”，可选：{choices}"
 gpu_invalid = "--gpu 的值“{value}”无效，请使用 auto 或 --list-gpus 列出的序号或 LUID"
 gpu_mode = "--gpu 只能用于 --render、--smoke-test 或 --list-backends"
 help = """RendererTestTool {version} — Windows 图形后端测试工具
 用于检测本机可用的图形 API、观察实时渲染，或在隐藏窗口中验证绘制是否成功
 
-用法：RendererTestTool.exe [--lang <语言>] [命令]
-  （无命令）                打开图形启动器
-  --lang <语言>             终端和界面语言：{languages}。默认 auto，跟随 Windows 显示语言
-  --help, -h                显示此帮助
-  --version, --v, -V, -v    显示版本
-  --list-backends           按显卡列出实测可用的后端；software 单列在 CPU 下
-                            加 --gpu 时每行输出一个后端标识；--gpu auto 由各后端自动选卡
-  --list-gpus               列出硬件显卡的序号、Windows LUID 和名称
-  --gpu <序号|luid:ID|auto>  为 --render、--smoke-test 或 --list-backends 指定显卡
-  --render <后端> [选项]    打开交互式渲染窗口
-  --smoke-test <后端>       在隐藏窗口中测试绘制、调整尺寸及切换垂直同步，输出 PASS（通过）或 FAIL（失败）
+用法：RendererTestTool.exe [--lang <语言>] [命令 [选项]]
 
-后端：{backends}（gl 是 opengl 的别名）
+全局选项：
+  --lang <语言>               设置终端和界面语言：{languages}
+                              默认 auto，跟随 Windows 显示语言
 
---render 选项（也支持 --选项=值）：
-  --width <整数>     窗口宽度，400–7680，默认 {width}
-  --height <整数>    窗口高度，300–4320，默认 {height}
-  --vsync <0|1>      垂直同步：0 关闭（默认），1 开启
+命令（选一项）：
+  （无命令）                  打开图形启动器
+  --help, -h                  显示此帮助
+  --version, --v, -V, -v      显示版本
+  --list-gpus                 列出硬件显卡的序号、Windows LUID 和名称
+  --list-backends             按显卡列出实测可用的后端；software 单列在 CPU 下
+      --gpu <显卡>            每行只输出一个可用后端标识，便于脚本读取
+
+  --render <后端>             打开交互式渲染窗口
+      --gpu <显卡>            选择渲染用的显卡，默认 auto
+      --width <整数>          窗口宽度：400–7680，默认 {width}
+      --height <整数>         窗口高度：300–4320，默认 {height}
+      --vsync <0|1>           垂直同步：0 关闭（默认），1 开启
+
+  --smoke-test <后端>         在隐藏窗口中测试绘制、调整尺寸和切换垂直同步
+                              输出 PASS（通过）或 FAIL（失败）
+      --profile <测试项>      选择该后端的测试项：
+          basic               所有后端（默认）
+          core-3.3, core-4.6  仅 OpenGL
+          dynamic-rendering   仅 Vulkan
+      --gpu <显卡>            选择要测试的显卡，默认 auto
+
+<后端>：{backends}（gl 是 opengl 的别名）
+<显卡>：--list-gpus 列出的序号或完整 LUID，或用 auto 让各后端自动选卡
+选项也支持 --选项=值，例如 --width=1280、--profile=core-4.6
 
 示例：
   RendererTestTool.exe --lang en
   RendererTestTool.exe --render d3d11 --width 1280 --height 720 --vsync 1
   RendererTestTool.exe --smoke-test d3d12 --lang en
+  RendererTestTool.exe --smoke-test opengl --profile core-4.6 --gpu 0
+  RendererTestTool.exe --smoke-test vulkan --profile dynamic-rendering --gpu 0
 
 退出码：0 成功，1 运行失败，2 参数错误"""
 lang_missing = "--lang 缺少语言值，可选：{languages}"
 lang_invalid = "--lang 不支持语言 {value}，可选：{languages}"
 extra = "{mode} 不接受额外参数：{arg}"
-backend_missing = "{mode} 缺少后端名称。可选：{backends}"
-backend_invalid = "{mode} 不支持后端 {name}。可选：{backends}"
+backend_missing = "{mode} 缺少后端名称 可选：{backends}"
+backend_invalid = "{mode} 不支持后端 {name} 可选：{backends}"
 option_unknown = "--render 不支持参数：{arg}"
 duplicate = "{name} 重复指定"
 value_missing = "{name} 缺少值，需要 {min} 到 {max} 之间的整数"
@@ -117,11 +133,15 @@ off = "关闭"
 windows_only = "图形后端测试工具只能在 Windows 上运行"
 
 [error]
+gl_core = "无法创建请求的 OpenGL {version} Core 上下文：{detail}"
+gl_profile = "请求 OpenGL {wanted} Core，实际上下文为 {actual}（{profile}）"
+vk_dynamic_ext = "动态渲染需要 {name}，当前设备或实例未提供"
+vk_dynamic_feature = "所选设备未提供 dynamicRendering 功能"
 gpu_mismatch = "要求使用 {wanted}，图形设备实际返回 {actual}"
 gpu_missing = "找不到指定的显卡，请用 --list-gpus 重新查看"
 software_gpu = "软件渲染只使用 CPU，不能指定显卡"
 gl_software = "没有可用的硬件 OpenGL 驱动"
-gl_gpu = "WGL 无法确认此窗口使用了指定显卡。驱动返回的渲染器：{actual}"
+gl_gpu = "WGL 无法确认此窗口使用了指定显卡 驱动返回的渲染器：{actual}"
 gl_function = "OpenGL 驱动未提供 {name}"
 gl_shader = "OpenGL 着色器错误：{detail}"
 icon = "内嵌的程序图标无效"
@@ -153,3 +173,14 @@ vk_graphics = "未找到 Vulkan 图形队列"
 vk_present = "未找到 Vulkan 呈现队列"
 vk_buffer = "顶点缓冲区过大"
 vk_memory = "未找到可供主机访问的 Vulkan 顶点缓冲区内存"
+
+[report]
+gl = "驱动报告的当前上下文：OpenGL {version}；Profile：{profile}"
+no_profile = "OpenGL 3.2 之前没有 Profile"
+unknown = "未知"
+gl_mask = "未明确指定（驱动返回的掩码：0x{mask:x}）"
+gl_basic = "实测路径：WGL 兼容绘制、GLSL 1.20、客户端顶点数组"
+gl_core = "实测路径：请求 OpenGL {version} Core，使用 GLSL {glsl} core 和 VAO/VBO 绘制"
+vk = "Vulkan 加载器：{loader}；请求的实例版本：{instance}；设备报告的版本：{device}"
+vk_basic = "实测路径：交换链与传统渲染通道（Render Pass）"
+vk_dynamic = "实测路径：交换链与动态渲染（{path}）"

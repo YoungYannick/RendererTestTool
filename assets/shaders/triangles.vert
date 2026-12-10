@@ -1,15 +1,24 @@
-#version 120
 uniform vec4 rotation;
 uniform vec4 viewport;
+#if __VERSION__ >= 330
+layout(location=0) in vec4 position_in;
+layout(location=1) in vec4 color_in;
+layout(location=2) in vec4 other_in;
+out vec4 ink;
+#else
+#define position_in gl_Vertex
+#define color_in gl_Color
+#define other_in gl_MultiTexCoord0
 varying vec4 ink;
+#endif
 vec3 rotate_model(vec3 p) {
     vec3 t = 2.0 * cross(rotation.xyz,p);
     return p + rotation.w*t + cross(rotation.xyz,t);
 }
 void main() {
-    vec4 pos=gl_Vertex, other=gl_MultiTexCoord0;
+    vec4 pos=position_in, other=other_in;
     vec2 xy=pos.xy*viewport.xy*vec2(1,-1)+vec2(-1,1);
-    ink=gl_Color;
+    ink=color_in;
     if (pos.w != 0.0) {
         vec3 a=rotate_model(pos.xyz), b=rotate_model(other.xyz);
         vec2 p=a.xy*(3.0*viewport.z/(3.0-a.z));

@@ -1,17 +1,13 @@
 use super::*;
 
-// OpenGL 2 的入口属于当前驱动；所有对象在对应 WGL 上下文销毁前释放
+// 着色器入口来自当前驱动；所有对象在对应 WGL 上下文销毁前释放
 macro_rules! procedures {
     ($($name:ident($($arg:ty),*) $(-> $out:ty)?),+ $(,)?) => {
         #[allow(non_snake_case)]
         struct Functions { $($name:unsafe extern "system" fn($($arg),*) $(-> $out)?),+ }
         impl Functions {
             fn load(gl:&Gl)->Result<Self>{
-                unsafe { Ok(Self { $($name: {
-                    let p=(gl.wglGetProcAddress)(concat!(stringify!($name),"\0").as_ptr().cast());
-                    if matches!(p as isize,-1..=3) {return Err(text!(error.gl_function,name=stringify!($name)).into());}
-                    std::mem::transmute::<*const c_void,unsafe extern "system" fn($($arg),*) $(-> $out)?>(p)
-                }),+ }) }
+                unsafe { Ok(Self { $($name: gl_proc!(gl,$name,unsafe extern "system" fn($($arg),*) $(-> $out)?)),+ }) }
             }
         }
     }
@@ -32,7 +28,7 @@ pub(super) struct Program {
     viewport: i32,
 }
 impl Program {
-    pub fn new(gl: &Gl) -> Result<Self> {
+    pub fn new(gl: &Gl, core: Option<CoreVersion>) -> Result<Self> {
         let f = Functions::load(gl)?;
         unsafe {
             let id = (f.glCreateProgram)();
@@ -52,16 +48,23 @@ impl Program {
                     detail = String::from_utf8_lossy(&bytes[..(n as usize).min(bytes.len())])
                 )
             };
-            for (kind, source) in [
+            let header = core.map_or_else(
+                || "#version 120".to_owned(),
+                |v| format!("#version {} core", v.glsl()),
+            );
+            let fragment = if core.is_some() {
+                "in vec4 ink; out vec4 pixel; void main(){pixel=ink;}"
+            } else {
+                "varying vec4 ink; void main(){gl_FragColor=ink;}"
+            };
+            for (kind, body) in [
                 (
                     0x8b31,
                     include_str!("../../../assets/shaders/triangles.vert"),
                 ),
-                (
-                    0x8b30,
-                    "#version 120\nvarying vec4 ink; void main(){gl_FragColor=ink;}",
-                ),
+                (0x8b30, fragment),
             ] {
+                let source = format!("{header}\n{body}");
                 let shader = (f.glCreateShader)(kind);
                 (f.glShaderSource)(shader, 1, &source.as_ptr().cast(), &(source.len() as i32));
                 (f.glCompileShader)(shader);

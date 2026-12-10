@@ -16,7 +16,7 @@ use windows::{
 const LAUNCHER: &str = "RendererTestTool.Launcher";
 const RENDER: &str = "RendererTestRenderWindow";
 
-// 在私有桌面运行真实进程，避免语言通知和测试点击影响用户打开的窗口。
+// 在私有桌面运行真实进程，避免语言通知和测试点击影响用户打开的窗口
 struct Desktop {
     name: Vec<u16>,
     original: HDESK,
@@ -218,7 +218,7 @@ fn launcher_and_running_renderers_change_language_in_place() {
     assert_eq!(caption(control(108)), "繁體中文");
     assert_eq!(caption(combo), "軟體算繪");
     assert_eq!(send(combo, CB_GETCURSEL, 0, 0), software);
-    // 子进程的窗口可能还未建立，此时切换也不能漏掉它。
+    // 子进程的窗口可能还未建立，此时切换也不能漏掉它
     command(IDOK.0, 0);
     choose("English");
     all_renderers(3, "Render test: Software");

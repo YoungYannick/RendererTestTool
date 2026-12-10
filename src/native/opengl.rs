@@ -1,7 +1,15 @@
 use super::{Adapter, CLEAR, Mesh, Result, Surface, Vertex, system_dll};
+macro_rules! gl_proc {
+    ($gl:expr, $name:ident, $signature:ty) => {{
+        let name = CStr::from_bytes_with_nul(concat!(stringify!($name), "\0").as_bytes()).unwrap();
+        std::mem::transmute::<*const c_void, $signature>($gl.procedure(name)?)
+    }};
+}
+mod modern;
 mod program;
 use crate::i18n::text;
 use libloading::Library;
+pub(super) use modern::CoreVersion;
 use std::ffi::{CStr, c_char, c_void};
 use std::mem::offset_of;
 use windows::{
@@ -32,6 +40,91 @@ entry_points! {
     glEnable(u32), glBlendFunc(u32,u32), glEnableClientState(u32), glVertexPointer(i32,u32,i32,*const c_void),
     glColorPointer(i32,u32,i32,*const c_void), glDrawArrays(u32,i32,i32), glGetError() -> u32,
     glTexCoordPointer(i32,u32,i32,*const c_void), glGetString(u32)->*const c_char,
+    glGetIntegerv(u32,*mut i32),
+}
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ContextProfile {
+    Core,
+    Compatibility,
+    Mask(i32),
+    BeforeProfiles,
+    Unknown,
+}
+impl ContextProfile {
+    fn label(self) -> String {
+        match self {
+            Self::Core => "Core".into(),
+            Self::Compatibility => "Compatibility".into(),
+            Self::Mask(3) => "Core + Compatibility".into(),
+            Self::Mask(mask) => text!(report.gl_mask, mask = mask),
+            Self::BeforeProfiles => text!(report.no_profile).into(),
+            Self::Unknown => text!(report.unknown).into(),
+        }
+    }
+}
+
+impl Gl {
+    fn procedure(&self, name: &CStr) -> Result<*const c_void> {
+        let p = unsafe { (self.wglGetProcAddress)(name.as_ptr()) };
+        if matches!(p as isize, -1..=3) {
+            return Err(text!(error.gl_function, name = name.to_string_lossy()).into());
+        }
+        Ok(p)
+    }
+    fn string(&self, key: u32) -> String {
+        let p = unsafe { (self.glGetString)(key) };
+        if p.is_null() {
+            String::new()
+        } else {
+            unsafe { CStr::from_ptr(p) }.to_string_lossy().into_owned()
+        }
+    }
+    fn context_info(&self) -> (String, (u32, u32), ContextProfile) {
+        let raw = self.string(GL_VERSION);
+        let mut parts = raw.split(['.', ' ']);
+        let version = parts
+            .next()
+            .and_then(|v| v.parse().ok())
+            .zip(parts.next().and_then(|v| v.parse().ok()))
+            .unwrap_or_default();
+        let profile = if version == (0, 0) {
+            ContextProfile::Unknown
+        } else if version < (3, 2) {
+            ContextProfile::BeforeProfiles
+        } else {
+            let mut mask = 0;
+            unsafe { (self.glGetIntegerv)(0x9126, &mut mask) };
+            match mask {
+                1 => ContextProfile::Core,
+                2 => ContextProfile::Compatibility,
+                other => ContextProfile::Mask(other),
+            }
+        };
+        (raw, version, profile)
+    }
+    fn supports_luid(&self, core: bool) -> Result<bool> {
+        let is_id =
+            |s: &[u8]| matches!(s, b"GL_EXT_memory_object_win32" | b"GL_EXT_semaphore_win32");
+        if !core {
+            return Ok(self
+                .string(GL_EXTENSIONS)
+                .split_ascii_whitespace()
+                .any(|s| is_id(s.as_bytes())));
+        }
+        unsafe {
+            let get = gl_proc!(
+                self,
+                glGetStringi,
+                unsafe extern "system" fn(u32, u32) -> *const c_char
+            );
+            let mut count = 0;
+            (self.glGetIntegerv)(0x821d, &mut count);
+            Ok((0..count).any(|i| {
+                let p = get(GL_EXTENSIONS, i as u32);
+                !p.is_null() && is_id(CStr::from_ptr(p).to_bytes())
+            }))
+        }
+    }
 }
 type SwapInterval = unsafe extern "system" fn(i32) -> BOOL;
 
@@ -46,6 +139,7 @@ impl Drop for WindowDc {
 
 pub(super) struct OpenGl {
     program: Option<program::Program>,
+    core: Option<(CoreVersion, modern::VertexArray)>,
     name: String,
     gl: Gl,
     dc: WindowDc,
@@ -56,6 +150,16 @@ pub(super) struct OpenGl {
 
 impl OpenGl {
     pub fn new(hwnd: HWND, w: u32, h: u32, sync: bool, wanted: Option<&Adapter>) -> Result<Self> {
+        Self::with_profile(hwnd, w, h, sync, wanted, None)
+    }
+    pub fn with_profile(
+        hwnd: HWND,
+        w: u32,
+        h: u32,
+        sync: bool,
+        wanted: Option<&Adapter>,
+        core: Option<CoreVersion>,
+    ) -> Result<Self> {
         let gl = Gl::load()?;
         unsafe {
             let dc = WindowDc(hwnd, GetDC(Some(hwnd)));
@@ -93,6 +197,7 @@ impl OpenGl {
             let mut this = Self {
                 name: String::new(),
                 program: None,
+                core: None,
                 gl,
                 dc,
                 context,
@@ -100,15 +205,10 @@ impl OpenGl {
                 sync: None,
             };
             (this.gl.wglMakeCurrent)(this.dc.1, context).ok()?;
-            let string = |key| {
-                let p = (this.gl.glGetString)(key);
-                if p.is_null() {
-                    String::new()
-                } else {
-                    CStr::from_ptr(p).to_string_lossy().into_owned()
-                }
-            };
-            let name = string(GL_RENDERER);
+            if let Some(version) = core {
+                version.activate(&this.gl, this.dc.1, &mut this.context)?;
+            }
+            let name = this.gl.string(GL_RENDERER);
             if name.is_empty()
                 || [
                     "gdi generic",
@@ -126,10 +226,7 @@ impl OpenGl {
                 return Err(text!(error.gl_software).into());
             }
             let mut id = None;
-            if string(GL_EXTENSIONS)
-                .split_ascii_whitespace()
-                .any(|s| s == "GL_EXT_memory_object_win32" || s == "GL_EXT_semaphore_win32")
-            {
+            if this.gl.supports_luid(core.is_some())? {
                 let addr = (this.gl.wglGetProcAddress)(c"glGetUnsignedBytevEXT".as_ptr());
                 if !matches!(addr as isize, -1..=3) {
                     let get = std::mem::transmute::<
@@ -150,15 +247,19 @@ impl OpenGl {
                 Some(id) => format!("{name} [luid:{id:016x}]"),
                 None => name,
             };
-            this.program = Some(program::Program::new(&this.gl)?);
+            this.program = Some(program::Program::new(&this.gl, core)?);
             let proc = (this.gl.wglGetProcAddress)(c"wglSwapIntervalEXT".as_ptr());
             // 某些 Windows 显卡驱动用很小的整数代替空指针，表示扩展函数不可用
             if !matches!(proc as isize, -1..=3) {
                 this.interval = Some(std::mem::transmute::<*const c_void, SwapInterval>(proc));
             }
-            (this.gl.glEnableClientState)(GL_VERTEX_ARRAY);
-            (this.gl.glEnableClientState)(GL_COLOR_ARRAY);
-            (this.gl.glEnableClientState)(GL_TEXTURE_COORD_ARRAY);
+            if let Some(version) = core {
+                this.core = Some((version, modern::VertexArray::new(&this.gl)?));
+            } else {
+                (this.gl.glEnableClientState)(GL_VERTEX_ARRAY);
+                (this.gl.glEnableClientState)(GL_COLOR_ARRAY);
+                (this.gl.glEnableClientState)(GL_TEXTURE_COORD_ARRAY);
+            }
             (this.gl.glEnable)(GL_BLEND);
             (this.gl.glBlendFunc)(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
             (this.gl.glClearColor)(CLEAR[0], CLEAR[1], CLEAR[2], CLEAR[3]);
@@ -171,21 +272,25 @@ impl OpenGl {
         self.program.as_ref().unwrap().set_view(&mesh.view);
         unsafe {
             (self.gl.glClear)(GL_COLOR_BUFFER_BIT);
-            let base = vertices.as_ptr().cast::<u8>();
-            let stride = size_of::<Vertex>() as i32;
-            (self.gl.glVertexPointer)(4, GL_FLOAT, stride, base.cast());
-            (self.gl.glTexCoordPointer)(
-                4,
-                GL_FLOAT,
-                stride,
-                base.wrapping_add(offset_of!(Vertex, other)).cast(),
-            );
-            (self.gl.glColorPointer)(
-                4,
-                GL_FLOAT,
-                stride,
-                base.wrapping_add(offset_of!(Vertex, color)).cast(),
-            );
+            if let Some((_, array)) = &self.core {
+                array.upload(vertices)?;
+            } else {
+                let base = vertices.as_ptr().cast::<u8>();
+                let stride = size_of::<Vertex>() as i32;
+                (self.gl.glVertexPointer)(4, GL_FLOAT, stride, base.cast());
+                (self.gl.glTexCoordPointer)(
+                    4,
+                    GL_FLOAT,
+                    stride,
+                    base.wrapping_add(offset_of!(Vertex, other)).cast(),
+                );
+                (self.gl.glColorPointer)(
+                    4,
+                    GL_FLOAT,
+                    stride,
+                    base.wrapping_add(offset_of!(Vertex, color)).cast(),
+                );
+            }
             (self.gl.glDrawArrays)(GL_TRIANGLES, 0, vertices.len().try_into()?);
             let error = (self.gl.glGetError)();
             if error != GL_NO_ERROR {
@@ -210,6 +315,15 @@ impl Surface for OpenGl {
     fn gpu_name(&self) -> Option<&str> {
         Some(&self.name)
     }
+    fn api_report(&self) -> Option<String> {
+        let (version, _, profile) = self.gl.context_info();
+        let driver = text!(report.gl, version = version, profile = profile.label());
+        let tested = match &self.core {
+            Some((v, _)) => text!(report.gl_core, version = v.label(), glsl = v.glsl()),
+            None => text!(report.gl_basic).into(),
+        };
+        Some(format!("{driver}\n{tested}"))
+    }
     fn draw(&mut self, vertices: &Mesh) -> Result<bool> {
         self.draw_back_buffer(vertices)?;
         unsafe {
@@ -225,6 +339,7 @@ impl Surface for OpenGl {
 impl Drop for OpenGl {
     fn drop(&mut self) {
         unsafe {
+            drop(self.core.take());
             drop(self.program.take());
             let _ = (self.gl.wglMakeCurrent)(HDC::default(), HGLRC::default());
             let _ = (self.gl.wglDeleteContext)(self.context);
@@ -292,6 +407,38 @@ mod tests {
         unsafe {
             (gpu.gl.glViewport)(0, 0, 96, 64);
         }
+        check_rotated_edge(&gpu)
+    }
+
+    #[test]
+    #[ignore = "需要支持 OpenGL Core 的 Windows 图形会话"]
+    fn core_profiles_transform_vertices_and_draw_pixels() -> Result<()> {
+        let advertised = {
+            let win = super::super::ProbeWindow::new()?;
+            match OpenGl::new(win.0, 96, 64, false, None) {
+                Ok(gpu) => gpu.gl.context_info().1,
+                Err(e) => {
+                    eprintln!("跳过 OpenGL 像素回读：{e}");
+                    return Ok(());
+                }
+            }
+        };
+        for version in [CoreVersion::V33, CoreVersion::V46] {
+            if advertised < version.numbers() {
+                eprintln!(
+                    "跳过 OpenGL {} Core 像素回读：驱动报告 {advertised:?}",
+                    version.label()
+                );
+                continue;
+            }
+            let win = super::super::ProbeWindow::new()?;
+            let gpu = OpenGl::with_profile(win.0, 96, 64, false, None, Some(version))?;
+            check_rotated_edge(&gpu)?;
+        }
+        Ok(())
+    }
+
+    fn check_rotated_edge(gpu: &OpenGl) -> Result<()> {
         super::super::geometry::tests::check_quarter_turn(|mesh| unsafe {
             gpu.draw_back_buffer(mesh)?;
             let mut pixels = vec![0u8; 96 * 64];
@@ -307,7 +454,6 @@ mod tests {
             );
             assert_eq!((gpu.gl.glGetError)(), GL_NO_ERROR);
             Ok(pixels.chunks_exact(96).rev().flatten().copied().collect())
-        })?;
-        Ok(())
+        })
     }
 }

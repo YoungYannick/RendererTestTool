@@ -8,6 +8,7 @@ mod opengl;
 mod software;
 mod vulkan;
 
+use crate::cli::SmokeProfile;
 use crate::{Backend, i18n::text};
 use libloading::Library;
 use std::{error::Error, sync::OnceLock};
@@ -33,6 +34,9 @@ pub(crate) trait Surface {
     /// 返回 false 表示已跳过当前帧，例如正在重建交换链
     fn draw(&mut self, mesh: &Mesh) -> Result<bool>;
     fn gpu_name(&self) -> Option<&str> {
+        None
+    }
+    fn api_report(&self) -> Option<String> {
         None
     }
     fn vsync(&self) -> Option<bool>;
@@ -120,20 +124,36 @@ impl Drop for ProbeWindow {
     }
 }
 
-pub(crate) fn detect(
-    wanted: Option<&Adapter>,
-) -> impl Iterator<Item = (Backend, Result<Option<String>>)> {
+pub(crate) fn detect(wanted: Option<&Adapter>) -> impl Iterator<Item = (Backend, Result<()>)> {
     Backend::ALL
         .into_iter()
         .filter(move |api| wanted.is_none() || *api != Backend::Software)
-        .map(move |api| (api, probe(api, wanted, None)))
+        .map(move |api| (api, probe(api, wanted)))
 }
 
-pub(crate) fn probe(
+pub(crate) struct SmokeReport {
+    pub gpu: Option<String>,
+    pub details: Option<String>,
+}
+
+pub(crate) fn probe(api: Backend, wanted: Option<&Adapter>) -> Result<()> {
+    exercise(api, wanted, SmokeProfile::Basic, None).map(|_| ())
+}
+pub(crate) fn smoke(
     api: Backend,
     wanted: Option<&Adapter>,
+    profile: SmokeProfile,
+    scene: &Mesh,
+) -> Result<SmokeReport> {
+    exercise(api, wanted, profile, Some(scene))
+}
+
+fn exercise(
+    api: Backend,
+    wanted: Option<&Adapter>,
+    profile: SmokeProfile,
     exercise_scene: Option<&Mesh>,
-) -> Result<Option<String>> {
+) -> Result<SmokeReport> {
     let window = ProbeWindow::new()?;
     if api == Backend::OpenGl
         && let Some((x, y)) = wanted.and_then(|a| a.output)
@@ -150,7 +170,36 @@ pub(crate) fn probe(
             )?;
         }
     }
-    let mut gpu = create(api, window.0, 96, 64, false, wanted)?;
+    let mut gpu: Box<dyn Surface> = match profile {
+        SmokeProfile::Basic => create(api, window.0, 96, 64, false, wanted)?,
+        SmokeProfile::Core33 | SmokeProfile::Core46 => Box::new(opengl::OpenGl::with_profile(
+            window.0,
+            96,
+            64,
+            false,
+            wanted,
+            Some(if profile == SmokeProfile::Core33 {
+                opengl::CoreVersion::V33
+            } else {
+                opengl::CoreVersion::V46
+            }),
+        )?),
+        SmokeProfile::DynamicRendering => Box::new(vulkan::Vulkan::with_dynamic_rendering(
+            window.0, 96, 64, false, wanted,
+        )?),
+    };
+    exercise_frames(&window, &mut *gpu, exercise_scene)?;
+    Ok(SmokeReport {
+        gpu: exercise_scene.and_then(|_| gpu.gpu_name().map(str::to_owned)),
+        details: exercise_scene.and_then(|_| gpu.api_report()),
+    })
+}
+
+fn exercise_frames(
+    window: &ProbeWindow,
+    gpu: &mut dyn Surface,
+    exercise_scene: Option<&Mesh>,
+) -> Result<()> {
     let vertices = Mesh {
         view: View::new([0., 0., 0., 1.], 96., 64.),
         vertices: [
@@ -169,7 +218,7 @@ pub(crate) fn probe(
         }
         Err(text!(error.no_frame).into())
     };
-    frame(&mut *gpu, &vertices)?;
+    frame(gpu, &vertices)?;
     if let Some(scene) = exercise_scene {
         unsafe {
             SetWindowPos(
@@ -183,11 +232,11 @@ pub(crate) fn probe(
             )?;
         }
         gpu.configure(640, 360, true)?;
-        frame(&mut *gpu, scene)?;
+        frame(gpu, scene)?;
         gpu.configure(640, 360, false)?;
         for _ in 0..5 {
-            frame(&mut *gpu, scene)?;
+            frame(gpu, scene)?;
         }
     }
-    Ok(gpu.gpu_name().map(str::to_owned))
+    Ok(())
 }

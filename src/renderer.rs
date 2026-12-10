@@ -28,6 +28,7 @@ struct RenderWindowApp {
     initial_size: (u32, u32),
     // 显卡资源（尤其是 WGL 和 D3D9）必须在本线程释放，且早于窗口句柄的销毁
     gpu: Option<Box<dyn Surface>>,
+    reported_frame: bool,
     hud: HudCache,
     window: Option<Window>,
     configured_size: SurfaceSize,
@@ -64,6 +65,7 @@ impl RenderWindowApp {
             wanted: None,
             initial_size,
             gpu: None,
+            reported_frame: false,
             hud: HudCache::default(),
             window: None,
             configured_size: SurfaceSize::new(0, 0),
@@ -187,6 +189,13 @@ impl RenderWindowApp {
             self.fps,
         )?;
         let presented = gpu.draw(&vertices)?;
+        if presented && !self.reported_frame {
+            self.reported_frame = true;
+            if let Some(report) = gpu.api_report() {
+                use std::io::Write;
+                let _ = writeln!(std::io::stdout(), "{report}");
+            }
+        }
         self.frames += u32::from(presented);
         let elapsed = now - self.fps_start;
         if elapsed.as_secs_f32() >= 0.5 {

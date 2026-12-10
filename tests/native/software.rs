@@ -56,7 +56,7 @@ fn interpolated_colors_survive_the_gdi_blit() {
         let _ = DeleteObject(bitmap.into());
         let _ = DeleteDC(dc);
         drawn.unwrap();
-        // GetPixel 返回的 COLORREF 按 0x00BBGGRR 排列，与帧缓冲区的 BGRA 格式不同。
+        // GetPixel 返回的 COLORREF 按 0x00BBGGRR 排列，与帧缓冲区的 BGRA 格式不同
         assert_eq!(colors, [0x0020_20bf, 0x009f_2040, 0x0012_1212]);
     }
 }
@@ -160,7 +160,7 @@ fn small_window_draws_each_shape_label_in_its_clickable_area() {
             let mut ink = [0; SHAPES.len()];
             for y in 0..panel_top(h as f32) as u32 {
                 for x in 0..w {
-                    // 选项文字比菜单背景、选中项底色和分隔线都亮。
+                    // 选项文字比菜单背景、选中项底色和分隔线都亮
                     if frame.pixels[(y * w + x) as usize] & 0xff > 160
                         && let Some(shape) = menu.shape_at(x as f32 + 0.5, y as f32 + 0.5)
                     {
@@ -177,7 +177,7 @@ fn small_window_draws_each_shape_label_in_its_clickable_area() {
             }
         }
 
-        // 设置展开时，重置按钮和收起设置按钮的边框颜色相同。
+        // 设置展开时，重置按钮和收起设置按钮的边框颜色相同
         let border = |x: usize| frame.pixels[271 * w as usize + x];
         assert_eq!(border(180) == border(284), settings != SettingsView::Hidden);
     }

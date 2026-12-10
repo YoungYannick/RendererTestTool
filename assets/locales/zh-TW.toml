@@ -64,34 +64,50 @@ globe2 = "地球地圖 2"
 globe3 = "地球地圖 3"
 
 [cli]
+profile_invalid = "{backend} 不接受 --profile 值「{value}」，可選：{choices}"
 gpu_invalid = "--gpu 的值「{value}」無效，請使用 auto 或 --list-gpus 列出的編號或 LUID"
 gpu_mode = "--gpu 僅適用於 --render、--smoke-test 或 --list-backends"
 help = """RendererTestTool {version} — Windows 圖形後端測試工具
-偵測本機可用的圖形 API、查看即時算繪畫面，或在隱藏視窗中確認能否正常繪製。
+偵測本機可用的圖形 API、查看即時算繪畫面，或在隱藏視窗中確認能否正常繪製
 
-用法：RendererTestTool.exe [--lang <語言>] [命令]
-  （無命令）                開啟圖形啟動器
-  --lang <語言>             終端機和介面的語言：{languages}。預設為 auto，使用 Windows 顯示語言
-  --help, -h                顯示使用說明
-  --version, --v, -V, -v    顯示版本
-  --list-backends           依顯示卡列出實測可用的後端；software 另列於 CPU 下
-                            加上 --gpu 時每行輸出一個後端識別碼；--gpu auto 由各後端自動選擇顯示卡
-  --list-gpus               列出硬體顯示卡的編號、Windows LUID 和名稱
-  --gpu <編號|luid:ID|auto>  為 --render、--smoke-test 或 --list-backends 指定顯示卡
-  --render <後端> [選項]    開啟互動式算繪視窗
-  --smoke-test <後端>       在隱藏視窗中測試繪製、調整大小及切換垂直同步，輸出 PASS（通過）或 FAIL（失敗）
+用法：RendererTestTool.exe [--lang <語言>] [命令 [選項]]
 
-後端：{backends}（gl 是 opengl 的別名）
+全域選項：
+  --lang <語言>               設定終端機和介面的語言：{languages}
+                              預設為 auto，使用 Windows 顯示語言
 
---render 選項（也可使用 --選項=值）：
-  --width <整數>     視窗寬度，400–7680，預設為 {width}
-  --height <整數>    視窗高度，300–4320，預設為 {height}
-  --vsync <0|1>      垂直同步：0 關閉（預設），1 開啟
+命令（擇一）：
+  （無命令）                  開啟圖形啟動器
+  --help, -h                  顯示使用說明
+  --version, --v, -V, -v      顯示版本
+  --list-gpus                 列出硬體顯示卡的編號、Windows LUID 和名稱
+  --list-backends             依顯示卡列出實測可用的後端；software 另列於 CPU 下
+      --gpu <顯示卡>          每行只輸出一個可用的後端識別碼，方便指令碼讀取
+
+  --render <後端>             開啟互動式算繪視窗
+      --gpu <顯示卡>          選擇算繪用的顯示卡，預設為 auto
+      --width <整數>          視窗寬度：400–7680，預設為 {width}
+      --height <整數>         視窗高度：300–4320，預設為 {height}
+      --vsync <0|1>           垂直同步：0 關閉（預設），1 開啟
+
+  --smoke-test <後端>         在隱藏視窗中測試繪製、調整大小及切換垂直同步
+                              輸出 PASS（通過）或 FAIL（失敗）
+      --profile <測試項目>    選擇此後端的測試項目：
+          basic               所有後端（預設）
+          core-3.3, core-4.6  僅 OpenGL
+          dynamic-rendering   僅 Vulkan
+      --gpu <顯示卡>          選擇要測試的顯示卡，預設為 auto
+
+<後端>：{backends}（gl 是 opengl 的別名）
+<顯示卡>：--list-gpus 列出的編號或完整 LUID，或用 auto 讓各後端自動選卡
+選項也可使用 --選項=值，例如 --width=1280、--profile=core-4.6
 
 範例：
   RendererTestTool.exe --lang zh-TW
   RendererTestTool.exe --render d3d11 --lang zh-TW --width 1280 --height 720 --vsync 1
   RendererTestTool.exe --smoke-test d3d12 --lang zh-TW
+  RendererTestTool.exe --smoke-test opengl --profile core-4.6 --gpu 0
+  RendererTestTool.exe --smoke-test vulkan --profile dynamic-rendering --gpu 0
 
 結束代碼：0 成功，1 執行失敗，2 參數錯誤"""
 lang_missing = "--lang 缺少語言值，可用的語言：{languages}"
@@ -117,11 +133,15 @@ off = "關閉"
 windows_only = "圖形後端測試工具僅能在 Windows 上執行"
 
 [error]
+gl_core = "無法建立要求的 OpenGL {version} Core 上下文：{detail}"
+gl_profile = "要求 OpenGL {wanted} Core，實際上下文為 {actual}（{profile}）"
+vk_dynamic_ext = "動態算繪需要 {name}，目前的裝置或執行個體未提供"
+vk_dynamic_feature = "所選裝置未提供 dynamicRendering 功能"
 gpu_mismatch = "要求使用 {wanted}，圖形裝置實際回報 {actual}"
 gpu_missing = "找不到指定的顯示卡，請用 --list-gpus 重新查看"
 software_gpu = "軟體算繪僅使用 CPU，無法指定顯示卡"
 gl_software = "沒有可用的硬體 OpenGL 驅動程式"
-gl_gpu = "WGL 無法確認此視窗使用了指定的顯示卡。目前的算繪器：{actual}"
+gl_gpu = "WGL 無法確認此視窗使用了指定的顯示卡 目前的算繪器：{actual}"
 gl_function = "OpenGL 驅動程式未提供 {name}"
 gl_shader = "OpenGL 著色器錯誤：{detail}"
 icon = "內嵌的程式圖示無效"
@@ -153,3 +173,14 @@ vk_graphics = "找不到 Vulkan 圖形佇列"
 vk_present = "找不到 Vulkan 呈現佇列"
 vk_buffer = "頂點緩衝區過大"
 vk_memory = "找不到主機可存取的 Vulkan 頂點緩衝區記憶體"
+
+[report]
+gl = "驅動程式回報的目前繪圖環境：OpenGL {version}；Profile：{profile}"
+no_profile = "OpenGL 3.2 之前沒有 Profile"
+unknown = "未知"
+gl_mask = "未明確指定（驅動程式回報的遮罩：0x{mask:x}）"
+gl_basic = "實測路徑：WGL 相容繪製、GLSL 1.20、用戶端頂點陣列"
+gl_core = "實測路徑：要求 OpenGL {version} Core，使用 GLSL {glsl} core 與 VAO/VBO 繪製"
+vk = "Vulkan 載入器：{loader}；要求的執行個體版本：{instance}；裝置回報的版本：{device}"
+vk_basic = "實測路徑：交換鏈與傳統算繪通道（Render Pass）"
+vk_dynamic = "實測路徑：交換鏈與動態算繪（{path}）"

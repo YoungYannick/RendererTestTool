@@ -103,8 +103,12 @@ fn run(command: cli::Command) -> native::Result<()> {
             }
         }
         cli::Command::List(gpu) => cli::backend_list::print(gpu, &mut out)?,
-        cli::Command::Smoke(api, gpu) => {
-            let id = api.argument();
+        cli::Command::Smoke(api, gpu, profile) => {
+            let id = if profile == cli::SmokeProfile::Basic {
+                api.argument().to_owned()
+            } else {
+                format!("{} [{}]", api.argument(), profile.argument())
+            };
             let _ = writeln!(
                 out,
                 "{}",
@@ -116,11 +120,14 @@ fn run(command: cli::Command) -> native::Result<()> {
                 .resolve()
                 .and_then(|wanted| {
                     scene::sample_mesh()
-                        .and_then(|mesh| native::probe(api, wanted.as_ref(), Some(&mesh)))
+                        .and_then(|mesh| native::smoke(api, wanted.as_ref(), profile, &mesh))
                 })
                 .map_err(|e| text!(cli.smoke_fail, id = id, error = e))?;
-            if let Some(name) = actual {
+            if let Some(name) = actual.gpu {
                 writeln!(out, "GPU: {name}")?;
+            }
+            if let Some(details) = actual.details {
+                writeln!(out, "{details}")?;
             }
             writeln!(
                 out,

@@ -17,7 +17,7 @@ pub(super) enum Command {
     Version,
     Gpus,
     List(Option<GpuChoice>),
-    Smoke(Backend, GpuChoice),
+    Smoke(Backend, GpuChoice, SmokeProfile),
     Render {
         backend: Backend,
         width: u32,
@@ -25,6 +25,65 @@ pub(super) enum Command {
         vsync: bool,
         gpu: GpuChoice,
     },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SmokeProfile {
+    Basic,
+    Core33,
+    Core46,
+    DynamicRendering,
+}
+impl SmokeProfile {
+    pub(crate) fn argument(self) -> &'static str {
+        match self {
+            Self::Basic => "basic",
+            Self::Core33 => "core-3.3",
+            Self::Core46 => "core-4.6",
+            Self::DynamicRendering => "dynamic-rendering",
+        }
+    }
+    fn parse(lang: Language, backend: Backend, options: &[&str]) -> Result<Self, String> {
+        let profiles: &[Self] = match backend {
+            Backend::OpenGl => &[Self::Basic, Self::Core33, Self::Core46],
+            Backend::Vulkan => &[Self::Basic, Self::DynamicRendering],
+            _ => &[Self::Basic],
+        };
+        let mut profile = None;
+        let mut args = options.iter().copied().peekable();
+        while let Some(arg) = args.next() {
+            let value = if arg == "--profile" {
+                args.next_if(|v| !v.starts_with('-'))
+            } else if let Some(value) = arg.strip_prefix("--profile=") {
+                Some(value)
+            } else {
+                return Err(text!(lang, cli.extra, mode = "--smoke-test", arg = arg));
+            };
+            if profile.is_some() {
+                return Err(text!(lang, cli.duplicate, name = "--profile"));
+            }
+            profile = Some(
+                profiles
+                    .iter()
+                    .copied()
+                    .find(|p| Some(p.argument()) == value)
+                    .ok_or_else(|| {
+                        text!(
+                            lang,
+                            cli.profile_invalid,
+                            value = value.unwrap_or(""),
+                            backend = backend.argument(),
+                            choices = profiles
+                                .iter()
+                                .map(|p| p.argument())
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        )
+                    })?,
+            );
+        }
+        Ok(profile.unwrap_or(Self::Basic))
+    }
 }
 
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
@@ -210,7 +269,11 @@ fn parse_command(lang: Language, args: &[&str]) -> Result<Command, String> {
                 return Err(text!(lang, error.software_gpu).into());
             }
             if *mode == "--smoke-test" {
-                return no_extra(lang, mode, options).map(|()| Command::Smoke(backend, gpu));
+                return Ok(Command::Smoke(
+                    backend,
+                    gpu,
+                    SmokeProfile::parse(lang, backend, options)?,
+                ));
             }
             let (mut width, mut height, mut vsync) = (None, None, None);
             let mut args = options.iter().copied();
@@ -265,6 +328,45 @@ fn parse_command(lang: Language, args: &[&str]) -> Result<Command, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn smoke_profiles_keep_basic_as_default_and_preserve_the_selected_gpu() {
+        let parse = |args: &[&str]| parse_command(Language::current(), args);
+        for (backend, argument, profile) in [
+            (Backend::OpenGl, "core-3.3", SmokeProfile::Core33),
+            (Backend::OpenGl, "core-4.6", SmokeProfile::Core46),
+            (
+                Backend::Vulkan,
+                "dynamic-rendering",
+                SmokeProfile::DynamicRendering,
+            ),
+        ] {
+            let api = backend.argument();
+            assert_eq!(
+                parse(&["--smoke-test", api]),
+                Ok(Command::Smoke(
+                    backend,
+                    GpuChoice::Auto,
+                    SmokeProfile::Basic
+                ))
+            );
+            let expected = Ok(Command::Smoke(backend, GpuChoice::Index(1), profile));
+            assert_eq!(
+                parse(&["--gpu=1", "--smoke-test", api, "--profile", argument]),
+                expected
+            );
+            assert_eq!(
+                parse(&[
+                    "--smoke-test",
+                    api,
+                    &format!("--profile={argument}"),
+                    "--gpu",
+                    "1"
+                ]),
+                expected
+            );
+        }
+    }
 
     #[test]
     fn render_keeps_defaults_and_accepts_explicit_options() {

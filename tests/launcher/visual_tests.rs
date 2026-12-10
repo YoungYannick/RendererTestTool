@@ -1,7 +1,7 @@
-// 作为启动器的单元测试编译，以便直接调用私有的对话框回调。
+// 作为启动器的单元测试编译，以便直接调用私有的对话框回调
 use super::*;
 
-// 将测试对话框的客户区直接绘制到内存中，无需截取桌面，也不受其他窗口遮挡的影响。
+// 将测试对话框的客户区直接绘制到内存中，无需截取桌面，也不受其他窗口遮挡的影响
 fn render_client(hwnd: HWND) -> image::RgbImage {
     unsafe {
         let mut rect = RECT::default();
@@ -92,7 +92,7 @@ fn assert_centered_ink(image: &image::RgbImage, r: RECT, numeric: bool) {
     let h = r.bottom - r.top;
     let pixel = |x, y| image.get_pixel(x as u32, y as u32).0;
     let bg = pixel(r.left + 3 * w / 4, r.top + h / 2);
-    // 测量字形时，排除边框、下拉箭头和焦点轮廓。
+    // 测量字形时，排除边框、下拉箭头和焦点轮廓
     let xs = if numeric {
         r.left + w / 4..r.right - w / 4
     } else {
@@ -147,8 +147,8 @@ fn offscreen_dialog_with(proc: DLGPROC) -> HWND {
             LPARAM(0),
         )
         .unwrap();
-        // 部分主题控件隐藏时不会响应 WM_PRINT 绘制当前值。
-        // 将窗口放在屏幕外，不激活它，也不在任务栏中显示。
+        // 部分主题控件隐藏时不会响应 WM_PRINT 绘制当前值
+        // 将窗口放在屏幕外，不激活它，也不在任务栏中显示
         let style = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
         SetWindowLongW(
             hwnd,

@@ -266,7 +266,7 @@ mod tests {
     fn rotated_edge_reaches_each_d3d11_render_target() -> Result<()> {
         for card in adapters()? {
             let window = ProbeWindow::new()?;
-            if super::super::probe(crate::Backend::D3d11, Some(&card), None).is_err() {
+            if super::super::probe(crate::Backend::D3d11, Some(&card)).is_err() {
                 continue;
             }
             let mut gpu = D3d11::new(window.0, 96, 64, false, Some(&card))?;

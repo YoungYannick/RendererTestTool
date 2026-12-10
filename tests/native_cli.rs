@@ -16,7 +16,7 @@ fn run(args: &[&str]) -> Output {
 #[test]
 fn interactive_cmd_waits_for_output_and_receives_the_exit_code() {
     let exe = Path::new(env!("CARGO_BIN_EXE_RendererTestTool"));
-    // 逐行向交互式 CMD 输入命令；使用 /c 或批处理文件时，即使是图形程序也可能被等待。
+    // 逐行向交互式 CMD 输入命令；使用 /c 或批处理文件时，即使是图形程序也可能被等待
     let mut cmd = Command::new("cmd.exe")
         .args(["/d", "/q", "/e:on"])
         .current_dir(exe.parent().unwrap())
@@ -48,6 +48,10 @@ fn help_and_version_are_available_without_a_render_window() {
     for word in [
         "--render",
         "--smoke-test",
+        "--profile",
+        "core-3.3",
+        "core-4.6",
+        "dynamic-rendering",
         "--list-backends",
         "--list-gpus",
         "--gpu",
@@ -89,6 +93,37 @@ fn invalid_arguments_explain_the_problem_on_stderr() {
         (&["--render", "d3d11", "--vsync", "2"], "--vsync"),
         (&["--render", "d3d11", "--width=640", "--width=800"], "重复"),
         (&["--smoke-test", "software", "--vsync", "1"], "--vsync"),
+        (&["--smoke-test", "opengl", "--profile"], "core-3.3"),
+        (
+            &["--smoke-test", "opengl", "--profile=core-4.5"],
+            "core-4.5",
+        ),
+        (
+            &["--smoke-test", "opengl", "--profile=dynamic-rendering"],
+            "dynamic-rendering",
+        ),
+        (
+            &["--smoke-test", "vulkan", "--profile=core-3.3"],
+            "core-3.3",
+        ),
+        (
+            &["--smoke-test", "d3d12", "--profile", "core-4.6"],
+            "core-4.6",
+        ),
+        (
+            &[
+                "--smoke-test",
+                "vulkan",
+                "--profile=basic",
+                "--profile=basic",
+            ],
+            "重复",
+        ),
+        (
+            &["--render", "vulkan", "--profile=dynamic-rendering"],
+            "--profile",
+        ),
+        (&["--list-backends", "--profile=basic"], "--profile"),
         (&["--list-backends", "extra"], "extra"),
         (&["--list-backends", "--gpu"], "--gpu"),
         (&["--list-backends", "--gpu=luid:1234"], "luid:1234"),
@@ -140,6 +175,16 @@ fn missing_gpu_cannot_fall_back_to_another_device() {
         "{error}"
     );
     assert!(!String::from_utf8_lossy(&output.stdout).contains("PASS"));
+    let strict = run(&[
+        "--smoke-test",
+        "gl",
+        "--profile=core-3.3",
+        "--gpu=999999",
+        "--lang=en",
+    ]);
+    assert_eq!(strict.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&strict.stderr).contains("FAIL opengl [core-3.3]"));
+    assert!(!String::from_utf8_lossy(&strict.stdout).contains("PASS"));
 }
 
 #[test]
@@ -156,6 +201,13 @@ fn global_language_controls_help_errors_and_smoke_results() {
     let tw_help = std::str::from_utf8(&tw.stdout).unwrap();
     assert!(tw.status.success() && tw.stderr.is_empty());
     assert!(tw_help.contains("Windows 圖形後端測試工具") && tw_help.contains("範例："));
+    for text in [help, tw_help] {
+        assert!(
+            text.contains("--profile")
+                && text.contains("core-4.6")
+                && text.contains("dynamic-rendering")
+        );
+    }
     assert_ne!(tw.stdout, zh_help);
     assert_eq!(run(&["-h", "--lang=zh-Hant-HK"]).stdout, tw.stdout);
     assert_eq!(run(&["-h", "--lang=zh-SG"]).stdout, zh_help);
@@ -178,7 +230,13 @@ fn global_language_controls_help_errors_and_smoke_results() {
         assert_eq!(out.status.code(), Some(2), "{args:?}");
         assert!(out.stdout.is_empty() && error.contains(expected), "{error}");
     }
-    let out = run(&["--smoke-test", "software", "--lang", "en-US"]);
+    let out = run(&[
+        "--smoke-test",
+        "software",
+        "--profile=basic",
+        "--lang",
+        "en-US",
+    ]);
     let result = std::str::from_utf8(&out.stdout).unwrap();
     assert!(out.status.success() && out.stderr.is_empty(), "{result}");
     assert!(result.starts_with("Testing software (Software"), "{result}");
@@ -238,7 +296,7 @@ fn exercise_every_detected_backend() {
         assert_eq!(by_id.status, by_index.status);
         let backends = String::from_utf8(by_id.stdout).unwrap();
         assert_eq!(by_id.status.success(), !backends.is_empty());
-        // 分组必须与按 LUID 独立探测的结果一致，包括没有任何后端的显卡。
+        // 分组必须与按 LUID 独立探测的结果一致，包括没有任何后端的显卡
         let title = format!("GPU {index}: {model} [{id}]");
         assert_eq!(rows.next(), Some(title.as_str()), "{report}");
         let expected = if backends.is_empty() {

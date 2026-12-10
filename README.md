@@ -1,75 +1,99 @@
 # Renderer Test Tool（图形后端测试工具）
 
-一个 Windows 10/11 图形测试工具
+一个 Windows 10/11 图形后端测试工具
 
-Direct3D 9/10/11/12、OpenGL 和 Vulkan 使用硬件显卡。CPU 生成模型端点、界面几何和相机参数；GPU 执行顶点旋转、投影、线宽展开、三角形光栅化和像素输出。`software` 在 CPU 上完成顶点变换、光栅化和混色，通过 Windows GDI 显示，不创建 GPU 设备。各后端独立，不相互回退
-
+Direct3D 9/10/11/12、OpenGL 和 Vulkan 使用显卡渲染，`software` 使用 CPU
 
 ## 运行
 
+解压 ZIP，双击 `RendererTestTool.exe`，选择显卡和图形后端，点击“启动渲染”
+
 ### 命令行参数
 
-| 参数                          | 说明                                                                                                                   |
-|-----------------------------|----------------------------------------------------------------------------------------------------------------------|
-| 无参数                         | 打开图形启动器                                                                                                              |
-| `--lang <语言>`               | 设置终端和窗口语言。`auto`（默认）跟随 Windows 显示语言；`zh-CN`（或 `zh`）为简体中文，`zh-TW` 为繁体中文，`en-US`（或 `en`）为英文。可放在命令前后，也支持 `--lang=zh-TW` |
-| `--help`、`-h`               | 输出工具用途、所有参数、支持的后端和示例；也可用 `--render --help`                                                                           |
-| `--version`、`--v`、`-V`、`-v` | 输出程序版本，与该 exe 的产品版本一致                                                                                                |
-| `--render <后端>`             | 直接渲染。可选 `d3d9`、`d3d10`、`d3d11`、`d3d12`、`opengl`（或 `gl`）、`vulkan`、`software`                                          |
-| `--width`、`--height`        | 默认 1024 × 576；宽 400–7680，高 300–4320                                                                                  |
-| `--vsync`                   | `0` 关闭，`1` 开启；命令行和主窗口均默认关闭                                                                                           |
-| `--list-backends`           | 默认按显卡列出实测通过的后端，`software` 单列在 CPU 下。加 `--gpu` 时每行输出一个后端标识，便于脚本读取。探测失败原因写入标准错误                                        |
-| `--list-gpus`               | 每行输出一张硬件显卡：从 0 开始的序号、Windows 设备标识 `luid:…` 和型号，以制表符分隔                                                                |
-| `--gpu <序号或标识>`             | 接受当前序号、`--list-gpus` 输出的完整 LUID 或 `auto`，也支持 `--gpu=1`。渲染和冒烟测试默认自动选卡；列表命令显式传 `--gpu auto` 时，输出自动选卡模式下可用的后端           |
-| `--smoke-test <后端>`         | 在隐藏窗口绘制三角形，调整尺寸后绘制高细节的“地球地图 3”并切换垂直同步。硬件后端报告实际显卡，通过时输出 `PASS` 和耗时，失败时向标准错误输出 `FAIL` 和原因                              |
+`RendererTestTool.exe [--lang <语言>] [命令 [选项]]` 带值的选项也可写成 `--名称=值`
 
-自动识别和 `--lang` 使用同一套语言匹配规则。系统显示语言没有匹配的语言包时使用英文
+| 全局选项          | 说明                                                                                       |
+|---------------|------------------------------------------------------------------------------------------|
+| `--lang <语言>` | 终端和界面语言，可放在命令前后 `auto`（默认）跟随 Windows，未匹配时使用英文；也可指定 `zh-CN`（`zh`）、`zh-TW` 或 `en-US`（`en`） |
+
+| 命令及其选项                        | 说明                                                                                 |
+|-------------------------------|------------------------------------------------------------------------------------|
+| 无命令                           | 打开图形启动器                                                                            |
+| `--help`、`-h`                 | 显示完整用法                                                                             |
+| `--version`、`--v`、`-V`、`-v`   | 显示程序版本                                                                             |
+| `--list-gpus`                 | 列出显卡序号、Windows LUID 和名称，以制表符分隔                                                     |
+| `--list-backends`             | 按显卡列出实测可用的后端；`software` 单列在 CPU 下                                                  |
+| &emsp;&emsp;`--gpu <显卡>`      | 只输出可用的后端标识，每行一个，便于脚本读取                                                             |
+| `--render <后端>`               | 打开交互式渲染窗口                                                                          |
+| &emsp;&emsp;`--gpu <显卡>`      | 选择渲染用的显卡，默认 `auto`                                                                 |
+| &emsp;&emsp;`--width <整数>`    | 窗口宽度：400–7680，默认 1024                                                              |
+| &emsp;&emsp;`--height <整数>`   | 窗口高度：300–4320，默认 576                                                               |
+| &emsp;&emsp;`--vsync <值>`     | 垂直同步：`0` 关闭（默认），`1` 开启                                                             |
+| `--smoke-test <后端>`           | 在隐藏窗口测试绘制、调整尺寸和切换垂直同步，输出 `PASS` 或 `FAIL`                                           |
+| &emsp;&emsp;`--profile <测试项>` | 默认 `basic`，适用于所有后端，OpenGL 还可选 `core-3.3`、`core-4.6`；Vulkan 还可选 `dynamic-rendering` |
+| &emsp;&emsp;`--gpu <显卡>`      | 选择要测试的显卡，默认 `auto`                                                                 |
+
+`<后端>`：`d3d9`、`d3d10`、`d3d11`、`d3d12`、`opengl`（或 `gl`）、`vulkan`、`software`（CPU）
+
+`<显卡>`：`--list-gpus` 列出的序号或完整 `luid:…`，或 `auto`（由后端自动选卡）
+
+退出码：`0` 成功，`1` 运行失败，`2` 参数错误
+
+### 运行示例
 
 ```powershell
-# 打包版：解压 ZIP 后，在解压目录运行
+# 打包版
 .\RendererTestTool.exe --help
 .\RendererTestTool.exe --v
-.\RendererTestTool.exe --list-gpus                  # 先查看这台机器有哪些显卡
-.\RendererTestTool.exe --list-backends              # 查看每张显卡的后端，以及 CPU 软件渲染
-.\RendererTestTool.exe --list-backends --gpu 0      # 只列出第 0 张显卡实测通过的后端
-.\RendererTestTool.exe --render d3d11 --gpu 0
-.\RendererTestTool.exe --smoke-test vulkan --gpu 1  # 有第二张显卡时，单独测试它
+.\RendererTestTool.exe --list-gpus
+.\RendererTestTool.exe --list-backends
+.\RendererTestTool.exe --list-backends --gpu 0
+
 .\RendererTestTool.exe --render d3d11
+.\RendererTestTool.exe --render d3d11 --gpu 0
 .\RendererTestTool.exe --render software --width 1024 --height 576 --vsync 0
+
 .\RendererTestTool.exe --smoke-test d3d12
-.\RendererTestTool.exe --lang en                     # 直接打开英文启动器
-.\RendererTestTool.exe --lang zh-TW                  # 直接打开繁体中文启动器
-.\RendererTestTool.exe --render d3d11 --lang en      # 英文终端提示和渲染窗口
-.\RendererTestTool.exe --lang en --help              # 英文帮助
+.\RendererTestTool.exe --smoke-test vulkan --gpu 1
+.\RendererTestTool.exe --smoke-test opengl --profile core-3.3 --gpu 0
+.\RendererTestTool.exe --smoke-test opengl --profile core-4.6 --gpu 0
+.\RendererTestTool.exe --smoke-test vulkan --profile dynamic-rendering --gpu 1
+
+.\RendererTestTool.exe --lang en
+.\RendererTestTool.exe --lang zh-TW
+.\RendererTestTool.exe --render d3d11 --lang en
+.\RendererTestTool.exe --lang en --help
 
 # 源码版
 cargo run -- --render d3d11 --width 1024 --height 576 --vsync 0
 ```
 
-`--width`、`--height` 和 `--vsync` 只用于 `--render`，支持 `--width 1280` 或 `--width=1280` 两种写法。未知参数、缺少值、重复选项或数值越界都会报错
+### OpenGL 和 Vulkan 的测试范围
 
-退出码：`0` 成功，`1` 运行失败，`2` 参数错误
+| 后端     | `basic`（默认）               | 可选测试项                                                                 |
+|--------|---------------------------|-----------------------------------------------------------------------|
+| OpenGL | WGL 传统上下文，使用 GLSL 1.20 绘制 | `core-3.3`、`core-4.6`：创建并核对 Core 上下文，使用对应着色器和 VAO/VBO 绘制              |
+| Vulkan | 使用交换链和传统 Render Pass 绘制   | `dynamic-rendering`：使用 Vulkan 1.3 核心命令或 `VK_KHR_dynamic_rendering` 绘制 |
+
+`--list-backends` 只检查基础绘制，冒烟测试分别报告驱动提供的 API 版本和实测路径；`PASS` 只表示所选测试项通过
 
 ### 多显卡选择
 
-主窗口在后台枚举显卡。默认“自动”允许每个后端自己选择可用硬件，也可以选择 CPU 软件渲染。选定一张显卡后，后端菜单只显示这张卡实际完成绘制的 API；打开的硬件渲染窗口在标题和终端输出中报告实际设备
-
-型号相同的显卡也会分行显示。序号只对当前枚举顺序有效；启动器传给渲染窗口的是 LUID，所以刷新时顺序改变不会换卡。重启系统或驱动重新初始化后请重新枚举。指定的卡已断开、无法呈现或驱动无法确认其身份时，该组合不可用，不会改用另一张卡或切到 CPU
+主窗口按所选显卡列出可用后端；渲染窗口标题和终端显示实际使用的显卡，相同型号可用 LUID 区分，指定显卡不可用或无法核对时会报错，不会换卡
 
 ## 构建、打包与测试
 
-源码构建需要 Rust MSVC、Visual Studio C++ 生成工具和 Windows SDK（含 `rc.exe`）。Direct3D 和 Vulkan 着色器在构建时编译并嵌入 exe；OpenGL 着色器随 exe 内嵌，在创建上下文时由驱动编译。无需 Vulkan SDK；运行 Vulkan 后端需要显卡驱动提供运行库
+源码构建需要 Rust MSVC、Visual Studio C++ 生成工具和 Windows SDK（含 `rc.exe`），无需 Vulkan SDK
 
 ```powershell
 cargo build --release                                 # 输出 target\release\RendererTestTool.exe
 powershell -ExecutionPolicy Bypass -File .\build.ps1  # 打包到 dist\
-cargo test                                            # 常规回归测试
-cargo test --release measure_launcher_discovery -- --ignored --nocapture # 单独测量窗口就绪、首项可用和整轮识别耗时
-cargo test -- --include-ignored --test-threads=1 --nocapture # 串行测试本机每张显卡及真实窗口，避免多个驱动测试同时初始化
+cargo test                                            # 常规测试
+cargo test --release measure_launcher_discovery -- --ignored --nocapture  # 测量启动和后端识别耗时
+cargo test -- --include-ignored --test-threads=1 --nocapture              # 串行运行含显卡和窗口的测试
 ```
 
-构建和发布只生成两个带版本号的 ZIP：`dynamic` 版需要安装 VC++ 运行库，`static` 版免装
-
+打包生成两个带版本号的 ZIP：`static` 版免装 VC++ 运行库，`dynamic` 版需要该运行库
 
 ## 结构
 
@@ -104,7 +128,10 @@ RendererTestTool/
 │   │   └── fields.rs            # 主窗口输入框和下拉列表的尺寸与文字对齐
 │   ├── native/
 │   │   ├── opengl/
-│   │   │   └──program.rs        # 加载 OpenGL 驱动函数，编译、链接着色器并传入相机参数
+│   │   │   ├── modern.rs        # 创建并验证 WGL Core 上下文，管理 VAO 和 VBO
+│   │   │   └── program.rs       # 编译兼容或 Core 着色器，传入相机参数
+│   │   ├── vulkan/
+│   │   │   └── dynamic.rs       # 核对动态渲染能力，调用核心或 KHR 命令并转换图像布局
 │   │   ├── mod.rs               # 创建渲染后端并探测可用的图形 API
 │   │   ├── d3d9.rs              # Direct3D 9 渲染后端
 │   │   ├── d3d10.rs             # Direct3D 10 渲染后端
