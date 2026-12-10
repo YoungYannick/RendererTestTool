@@ -3,10 +3,7 @@ use crate::{
     native::{Mesh, Result as RenderResult, Vertex, View},
     ui_font::UiFont,
 };
-use std::{
-    collections::HashMap,
-    sync::{Arc, OnceLock},
-};
+use std::{collections::HashMap, sync::OnceLock};
 
 pub(super) const SPEED_MIN: f32 = 0.0;
 pub(super) const SPEED_MAX: f32 = 100.0;
@@ -40,6 +37,27 @@ impl HudRect {
     }
 }
 
+fn panel_background(left: f32, top: f32) -> HudRect {
+    HudRect {
+        x: left - 5.,
+        y: top - 5.,
+        w: PANEL_W + 10.,
+        h: PANEL_H + 10.,
+    }
+}
+
+impl SettingsView {
+    pub(super) fn covers(self, x: f32, y: f32, width: f32, height: f32) -> bool {
+        let (left, top) = (panel_left(width), panel_top(height));
+        if self == Self::Hidden {
+            return panel_buttons(left, top)[1].contains(x, y);
+        }
+        panel_background(left, top).contains(x, y)
+            || (self == Self::ShapeMenu
+                && ShapeMenuLayout::new(width, height).bounds.contains(x, y))
+    }
+}
+
 pub(super) fn panel_buttons(left: f32, top: f32) -> [HudRect; 2] {
     let w = (PANEL_W - CONTROL_GAP) * 0.5;
     let y = panel_row_y(top, 4) + 32.;
@@ -60,14 +78,15 @@ pub(super) struct ShapeMenuLayout {
 impl ShapeMenuLayout {
     pub(super) fn new(width: f32, height: f32) -> Self {
         const COLUMN_W: f32 = 122.;
-        let bottom = panel_top(height) - CONTROL_GAP;
+        let bottom = panel_background(panel_left(width), panel_top(height)).y - CONTROL_GAP;
+        let available_h = (bottom - CONTROL_GAP).max(1.);
         let available_w = (width - 2. * PANEL_MARGIN).max(1.);
-        let max_rows = (((bottom - CONTROL_GAP) / CONTROL_H) as usize).max(1);
+        let max_rows = ((available_h / CONTROL_H) as usize).max(1);
         let max_columns = ((available_w / COLUMN_W) as usize).max(1);
         let columns = SHAPES.len().div_ceil(max_rows).min(max_columns);
         let rows = SHAPES.len().div_ceil(columns);
         let w = (columns as f32 * COLUMN_W).max(PANEL_W).min(available_w);
-        let h = rows as f32 * CONTROL_H;
+        let h = (rows as f32 * CONTROL_H).min(available_h);
         let bounds = HudRect {
             x: width - PANEL_MARGIN - w,
             y: (bottom - h).max(CONTROL_GAP),
@@ -83,11 +102,12 @@ impl ShapeMenuLayout {
 
     fn cell(&self, index: usize) -> HudRect {
         let w = self.bounds.w / self.columns as f32;
+        let h = self.bounds.h / self.rows as f32;
         HudRect {
             x: self.bounds.x + (index / self.rows) as f32 * w,
-            y: self.bounds.y + (index % self.rows) as f32 * CONTROL_H,
+            y: self.bounds.y + (index % self.rows) as f32 * h,
             w,
-            h: CONTROL_H,
+            h,
         }
     }
 
@@ -141,18 +161,19 @@ struct HudState {
 pub(super) struct HudCache {
     font: Option<UiFont>,
     last: Option<HudState>,
-    model: Option<(Shape, Vec<Vertex>)>,
-    mesh: Arc<[Vertex]>,
+    model: Option<(Shape, usize)>,
+    vertices: Vec<Vertex>,
 }
 
-pub(super) fn make_vertices(
-    hud: &mut HudCache,
+pub(super) fn make_vertices<'a>(
+    hud: &'a mut HudCache,
     lang: Language,
     scale: f32,
     width: f32,
     height: f32,
     rotation: Quat,
     flat_angle: f32,
+    model_scale: f32,
     vsync: Option<bool>,
     spin: bool,
     reverse: bool,
@@ -161,7 +182,7 @@ pub(super) fn make_vertices(
     settings: SettingsView,
     speed_input: Option<&str>,
     fps: f32,
-) -> RenderResult<Mesh> {
+) -> RenderResult<Mesh<'a>> {
     if hud
         .font
         .as_ref()
@@ -184,12 +205,20 @@ pub(super) fn make_vertices(
         fps: fps.round() as u32,
     };
     if hud.last.as_ref() != Some(&state) {
-        if hud.model.as_ref().is_none_or(|(s, _)| *s != shape) {
-            hud.model = Some((shape, model_edges(shape)));
+        let mut overlay = Vec::new();
+        paint_hud(&mut overlay, hud.font.as_mut().unwrap(), &state)?;
+        let hud_capacity = overlay.len().next_power_of_two();
+        // 模型放在连续缓冲区的开头；刷新帧率、语言和设置时只改写末尾的界面顶点
+        if let Some((cached, len)) = hud.model
+            && cached == shape
+        {
+            hud.vertices.truncate(len);
+        } else {
+            hud.vertices = model_edges(shape, hud_capacity);
+            hud.model = Some((shape, hud.vertices.len()));
         }
-        let mut vertices = hud.model.as_ref().unwrap().1.clone();
-        paint_hud(&mut vertices, hud.font.as_mut().unwrap(), &state)?;
-        hud.mesh = vertices.into();
+        hud.vertices.reserve_exact(hud_capacity);
+        hud.vertices.extend(overlay);
         hud.last = Some(state);
     }
     let q = if shape.is_flat() {
@@ -198,8 +227,8 @@ pub(super) fn make_vertices(
         rotation
     };
     Ok(Mesh {
-        vertices: hud.mesh.clone(),
-        view: View::new([q.x, q.y, q.z, q.w], width, height),
+        vertices: hud.vertices.as_slice().into(),
+        view: View::new(q.into(), width, height, model_scale),
     })
 }
 
@@ -259,14 +288,8 @@ fn paint_hud(vertices: &mut Vec<Vertex>, font: &mut UiFont, state: &HudState) ->
         return button(vertices, font, toggle, text!(lang, render.expand));
     }
 
-    add_rect(
-        vertices,
-        left - 5.,
-        top - 5.,
-        PANEL_W + 10.,
-        PANEL_H + 10.,
-        [0.07, 0.07, 0.07, 0.93],
-    );
+    let bg = panel_background(left, top);
+    add_rect(vertices, bg.x, bg.y, bg.w, bg.h, [0.07, 0.07, 0.07, 0.93]);
 
     let dropdown_y = panel_row_y(top, 0);
     box_control(
@@ -410,15 +433,17 @@ fn paint_hud(vertices: &mut Vec<Vertex>, font: &mut UiFont, state: &HudState) ->
     Ok(())
 }
 
-pub(crate) fn sample_mesh() -> RenderResult<Mesh> {
-    make_vertices(
-        &mut HudCache::default(),
+pub(crate) fn sample_mesh() -> RenderResult<Mesh<'static>> {
+    let mut hud = HudCache::default();
+    let view = make_vertices(
+        &mut hud,
         Language::current(),
         1.,
         640.,
         360.,
         Quat::from_axis_angle([0., 1., 0.], 0.5),
         0.,
+        1.,
         Some(false),
         true,
         true,
@@ -427,7 +452,12 @@ pub(crate) fn sample_mesh() -> RenderResult<Mesh> {
         SettingsView::Expanded,
         None,
         60.,
-    )
+    )?
+    .view;
+    Ok(Mesh {
+        vertices: hud.vertices.into(),
+        view,
+    })
 }
 
 pub(super) fn panel_left(width: f32) -> f32 {
@@ -498,7 +528,45 @@ pub(super) struct Quat {
     z: f32,
 }
 
+impl Default for Quat {
+    fn default() -> Self {
+        Self {
+            w: 1.,
+            x: 0.,
+            y: 0.,
+            z: 0.,
+        }
+    }
+}
+
+impl From<Quat> for [f32; 4] {
+    fn from(q: Quat) -> Self {
+        [q.x, q.y, q.z, q.w]
+    }
+}
+
 impl Quat {
+    pub(super) fn normalized(self) -> Self {
+        let n = (self.w * self.w + self.x * self.x + self.y * self.y + self.z * self.z).sqrt();
+        Self {
+            w: self.w / n,
+            x: self.x / n,
+            y: self.y / n,
+            z: self.z / n,
+        }
+    }
+
+    // 两点均在可见球面上，不会互为对跖点
+    pub(super) fn between_visible_points([x, y, z]: [f32; 3], [a, b, c]: [f32; 3]) -> Self {
+        Self {
+            w: 1. + x * a + y * b + z * c,
+            x: y * c - z * b,
+            y: z * a - x * c,
+            z: x * b - y * a,
+        }
+        .normalized()
+    }
+
     pub(super) fn from_axis_angle(axis: [f32; 3], angle: f32) -> Self {
         let (s, c) = (angle * 0.5).sin_cos();
         Self {
@@ -536,9 +604,10 @@ pub(super) enum Shape {
     GlobeMap1,
     GlobeMap2,
     GlobeMap3,
+    GlobeMap4,
 }
 
-pub(super) const SHAPES: [Shape; 15] = [
+pub(super) const SHAPES: [Shape; 16] = [
     Shape::Triangle,
     Shape::Square,
     Shape::Pentagon,
@@ -554,6 +623,7 @@ pub(super) const SHAPES: [Shape; 15] = [
     Shape::GlobeMap1,
     Shape::GlobeMap2,
     Shape::GlobeMap3,
+    Shape::GlobeMap4,
 ];
 
 impl Shape {
@@ -574,6 +644,7 @@ impl Shape {
             Shape::GlobeMap1 => text!(lang, shape.globe1),
             Shape::GlobeMap2 => text!(lang, shape.globe2),
             Shape::GlobeMap3 => text!(lang, shape.globe3),
+            Shape::GlobeMap4 => text!(lang, shape.globe4),
         }
     }
 
@@ -583,11 +654,77 @@ impl Shape {
             Shape::Triangle | Shape::Square | Shape::Pentagon | Shape::Hexagon | Shape::Star
         )
     }
+
+    pub(super) fn is_globe(self) -> bool {
+        globe_source(self).is_some()
+    }
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    pub(crate) fn nauru_mesh(hud: &mut HudCache, zoom: f32) -> RenderResult<Mesh<'_>> {
+        // 以瑙鲁岛中心（东经 166.932°，南纬 0.521°）对准窗口中心
+        let rotation = Quat::from_axis_angle([1., 0., 0.], (-0.521_f32).to_radians()).multiply(
+            Quat::from_axis_angle([0., 1., 0.], (-166.932_f32).to_radians()),
+        );
+        make_vertices(
+            hud,
+            Language::current(),
+            1.,
+            640.,
+            360.,
+            rotation,
+            0.,
+            zoom,
+            Some(false),
+            false,
+            false,
+            0.1,
+            Shape::GlobeMap4,
+            SettingsView::Hidden,
+            None,
+            60.,
+        )
+    }
+
+    #[test]
+    #[ignore = "需要实际显卡和 Windows 图形会话"]
+    fn zoomed_map4_draws_on_available_hardware() -> RenderResult<()> {
+        use crate::{Backend, cli::SmokeProfile, native, renderer::MAX_GLOBE_ZOOM};
+        let mut hud = HudCache::default();
+        let mesh = nauru_mesh(&mut hud, MAX_GLOBE_ZOOM)?;
+        for (api, probe) in native::detect(None) {
+            if api == Backend::Software || probe.is_err() {
+                continue;
+            }
+            let report = native::smoke(api, None, SmokeProfile::Basic, &mesh)
+                .map_err(|e| format!("{} 绘制地图 4 失败：{e}", api.label()))?;
+            println!(
+                "{} / {}：地图 4（{MAX_GLOBE_ZOOM}×）绘制通过",
+                api.label(),
+                report.gpu.as_deref().unwrap_or("自动选卡")
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn every_shape_is_clickable_above_the_settings_panel() {
+        for (w, h) in [(400., 300.), (460., 325.), (1024., 576.)] {
+            let menu = ShapeMenuLayout::new(w, h);
+            let panel = panel_background(panel_left(w), panel_top(h));
+            for (i, shape) in SHAPES.iter().enumerate() {
+                let cell = menu.cell(i);
+                assert!(cell.x >= 0. && cell.x + cell.w <= w);
+                assert!(cell.y >= 0. && cell.y + cell.h <= panel.y);
+                for (dx, dy) in [(1., 1.), (cell.w - 1., cell.h - 1.)] {
+                    assert!(menu.shape_at(cell.x + dx, cell.y + dy) == Some(*shape));
+                }
+            }
+        }
+    }
 
     #[test]
     fn shape_labels_fit_the_smallest_window_at_each_scale() -> RenderResult<()> {
@@ -868,14 +1005,21 @@ fn polyhedron_geometry(shape: Shape) -> (Vec<[f32; 3]>, Vec<(usize, usize)>) {
     }
 }
 
-fn model_edges(shape: Shape) -> Vec<Vertex> {
+fn model_edges(shape: Shape, hud_capacity: usize) -> Vec<Vertex> {
     let mut vertices = Vec::new();
     if let Some(lines) = globe_data(shape) {
         let sphere = |p: &[f32; 2]| {
             let (lon, lat) = (p[0].to_radians(), p[1].to_radians());
             [lat.cos() * lon.sin(), lat.sin(), lat.cos() * lon.cos()]
         };
-        for (paths, brightness) in [(globe_graticule().as_slice(), 0.35), (lines, 0.85)] {
+        let layers = [(globe_graticule().as_slice(), 0.35), (lines, 0.85)];
+        let segments: usize = layers
+            .iter()
+            .flat_map(|(paths, _)| paths.iter())
+            .map(|path| path.len().saturating_sub(1))
+            .sum();
+        vertices.reserve_exact(segments * 6 + hud_capacity);
+        for (paths, brightness) in layers {
             for path in paths {
                 let mut points = path.iter().map(sphere);
                 if let Some(mut a) = points.next() {
@@ -888,6 +1032,7 @@ fn model_edges(shape: Shape) -> Vec<Vertex> {
         }
     } else {
         let (points, edges) = polyhedron_geometry(shape);
+        vertices.reserve_exact(edges.len() * 6 + hud_capacity);
         for (i, j) in edges {
             vertices.extend(Vertex::edge(points[i], points[j], -1.));
         }
@@ -895,18 +1040,25 @@ fn model_edges(shape: Shape) -> Vec<Vertex> {
     vertices
 }
 
-static GLOBE_MAP1: OnceLock<Vec<Vec<[f32; 2]>>> = OnceLock::new();
-static GLOBE_MAP2: OnceLock<Vec<Vec<[f32; 2]>>> = OnceLock::new();
-static GLOBE_MAP3: OnceLock<Vec<Vec<[f32; 2]>>> = OnceLock::new();
-static GLOBE_GRATICULE: OnceLock<Vec<Vec<[f32; 2]>>> = OnceLock::new();
+type GlobeCache = OnceLock<Vec<Vec<[f32; 2]>>>;
+static GLOBE_MAP1: GlobeCache = OnceLock::new();
+static GLOBE_MAP2: GlobeCache = OnceLock::new();
+static GLOBE_MAP3: GlobeCache = OnceLock::new();
+static GLOBE_MAP4: GlobeCache = OnceLock::new();
+static GLOBE_GRATICULE: GlobeCache = OnceLock::new();
 
-fn globe_data(shape: Shape) -> Option<&'static [Vec<[f32; 2]>]> {
-    let (cache, bytes): (&_, &[u8]) = match shape {
+fn globe_source(shape: Shape) -> Option<(&'static GlobeCache, &'static [u8])> {
+    Some(match shape {
         Shape::GlobeMap1 => (&GLOBE_MAP1, include_bytes!("../assets/maps/map1.json")),
         Shape::GlobeMap2 => (&GLOBE_MAP2, include_bytes!("../assets/maps/map2.json")),
         Shape::GlobeMap3 => (&GLOBE_MAP3, include_bytes!("../assets/maps/map3.json")),
+        Shape::GlobeMap4 => (&GLOBE_MAP4, include_bytes!("../assets/maps/map4.json")),
         _ => return None,
-    };
+    })
+}
+
+fn globe_data(shape: Shape) -> Option<&'static [Vec<[f32; 2]>]> {
+    let (cache, bytes) = globe_source(shape)?;
     Some(cache.get_or_init(|| parse_topology(bytes)))
 }
 

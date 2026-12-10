@@ -62,6 +62,7 @@ geodesic2 = "Geodesic 2"
 globe1 = "Globe map 1"
 globe2 = "Globe map 2"
 globe3 = "Globe map 3"
+globe4 = "Globe map 4"
 
 [cli]
 profile_invalid = "Invalid --profile '{value}' for {backend}. Choose: {choices}"

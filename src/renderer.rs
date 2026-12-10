@@ -1,3 +1,8 @@
+mod globe;
+use globe::GlobeZoom;
+#[cfg(test)]
+pub(crate) use globe::MAX_GLOBE_ZOOM;
+
 use crate::{
     Backend,
     i18n::{Language, text},
@@ -11,15 +16,15 @@ use windows::Win32::Foundation::HWND;
 use winit::{
     application::ApplicationHandler,
     dpi::{LogicalSize, PhysicalPosition},
-    event::{ElementState, MouseButton, WindowEvent},
+    event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent},
     event_loop::{ActiveEventLoop, ControlFlow},
     keyboard::{Key, NamedKey},
     platform::windows::WindowAttributesExtWindows,
     raw_window_handle::{HasWindowHandle, RawWindowHandle},
-    window::{Icon, Window, WindowId},
+    window::{Fullscreen, Icon, Window, WindowId},
 };
 
-const INITIAL_YAW: f32 = -105.0_f32.to_radians();
+const INITIAL_YAW: f64 = -105.0_f64.to_radians();
 const INITIAL_PITCH: f32 = 30.0_f32.to_radians();
 
 struct RenderWindowApp {
@@ -48,8 +53,9 @@ struct RenderWindowApp {
     spin: bool,
     reverse: bool,
     speed: f32,
-    yaw: f32,
+    yaw: f64,
     pitch: f32,
+    zoom: GlobeZoom,
     shape: Shape,
     tick: Instant,
     fps_start: Instant,
@@ -87,6 +93,7 @@ impl RenderWindowApp {
             speed: 0.10,
             yaw: INITIAL_YAW,
             pitch: INITIAL_PITCH,
+            zoom: GlobeZoom::default(),
             shape: Shape::Icosahedron,
             tick: now,
             fps_start: now,
@@ -148,7 +155,37 @@ impl RenderWindowApp {
         Ok(())
     }
 
+    fn advance_view(&mut self, dt: f32) -> (Quat, f32) {
+        let globe = self.shape.is_globe();
+        let steering = globe && (self.zoom.moving() || self.drag.is_some());
+        self.zoom.advance(dt);
+        let scale = self.zoom.factor(self.shape);
+        if self.spin && !steering {
+            let delta = if self.reverse {
+                -self.speed
+            } else {
+                self.speed
+            };
+            self.yaw = (self.yaw + f64::from(dt * delta / scale.max(1.)))
+                .rem_euclid(std::f64::consts::TAU);
+        }
+        let base = Quat::from_axis_angle([1., 0., 0.], self.pitch)
+            .multiply(Quat::from_axis_angle([0., 1., 0.], self.yaw as f32));
+        (
+            if globe {
+                self.zoom.rotation(base)
+            } else {
+                base
+            },
+            scale,
+        )
+    }
+
     fn draw(&mut self) -> native::Result<bool> {
+        let now = Instant::now();
+        let dt = (now - self.tick).as_secs_f32().min(0.25);
+        self.tick = now;
+        let (rotation, scale) = self.advance_view(dt);
         let window = self.window.as_ref().unwrap();
         let gpu = self.gpu.as_mut().unwrap();
         let size = window.inner_size();
@@ -158,19 +195,6 @@ impl RenderWindowApp {
             self.configured_vsync = self.vsync;
         }
         let logical = size.to_logical::<f32>(window.scale_factor());
-        let now = Instant::now();
-        let dt = (now - self.tick).as_secs_f32().min(0.25);
-        self.tick = now;
-        if self.spin {
-            let delta = if self.reverse {
-                -self.speed
-            } else {
-                self.speed
-            };
-            self.yaw = (self.yaw + dt * delta).rem_euclid(std::f32::consts::TAU);
-        }
-        let rotation = Quat::from_axis_angle([1., 0., 0.], self.pitch)
-            .multiply(Quat::from_axis_angle([0., 1., 0.], self.yaw));
         let vertices = make_vertices(
             &mut self.hud,
             Language::current(),
@@ -178,7 +202,8 @@ impl RenderWindowApp {
             logical.width,
             logical.height,
             rotation,
-            INITIAL_YAW - self.yaw,
+            (INITIAL_YAW - self.yaw) as f32,
+            scale,
             gpu.vsync(),
             self.spin,
             self.reverse,
@@ -213,6 +238,26 @@ impl RenderWindowApp {
             None => title,
         }
     }
+
+    fn scroll(
+        &mut self,
+        delta: MouseScrollDelta,
+        scale_factor: f64,
+        size: LogicalSize<f32>,
+    ) -> bool {
+        if !self.shape.is_globe()
+            || self.speed_drag
+            || self
+                .cursor
+                .is_some_and(|(x, y)| self.settings.covers(x, y, size.width, size.height))
+            || !self.zoom.scroll(delta, scale_factor)
+        {
+            return false;
+        }
+        self.zoom.anchor_at(self.cursor, size);
+        true
+    }
+
     fn click(&mut self, x: f32, y: f32, size: LogicalSize<f32>) {
         let left = panel_left(size.width);
         let top = panel_top(size.height);
@@ -262,6 +307,7 @@ impl RenderWindowApp {
         } else if reset.contains(x, y) {
             self.yaw = INITIAL_YAW;
             self.pitch = INITIAL_PITCH;
+            self.zoom = GlobeZoom::default();
         } else {
             self.drag = Some((x, y));
         }
@@ -292,7 +338,8 @@ impl ApplicationHandler<Language> for RenderWindowApp {
             return;
         }
         let size = window.inner_size();
-        let logical = size.to_logical::<f32>(window.scale_factor());
+        let scale_factor = window.scale_factor();
+        let logical = size.to_logical::<f32>(scale_factor);
         match event {
             WindowEvent::CloseRequested => e.exit(),
             WindowEvent::Occluded(value) => {
@@ -320,6 +367,7 @@ impl ApplicationHandler<Language> for RenderWindowApp {
             WindowEvent::Moved(p) => {
                 if let Some((x, y)) = self.assigned
                     && !self.moved
+                    && window.fullscreen().is_none()
                     && self.started.elapsed() >= Duration::from_millis(400)
                     && ((p.x - x).abs() > 2 || (p.y - y).abs() > 2)
                 {
@@ -328,14 +376,25 @@ impl ApplicationHandler<Language> for RenderWindowApp {
                 }
             }
             WindowEvent::CursorMoved { position, .. } => {
-                let p = position.to_logical::<f32>(window.scale_factor());
+                let p = position.to_logical::<f32>(scale_factor);
                 self.cursor = Some((p.x, p.y));
                 if self.speed_drag {
                     self.speed = speed_from_x(p.x, panel_left(logical.width) + 24., PANEL_W - 24.);
                 } else if let Some((x, y)) = self.drag {
-                    self.yaw = (self.yaw + (p.x - x) * 0.01).rem_euclid(std::f32::consts::TAU);
-                    self.pitch = (self.pitch + (p.y - y) * 0.01).clamp(-1.4, 1.4);
+                    if self.shape.is_globe() {
+                        self.zoom.drag((x, y), (p.x, p.y), logical);
+                    } else {
+                        self.yaw = (self.yaw + f64::from((p.x - x) * 0.01))
+                            .rem_euclid(std::f64::consts::TAU);
+                        self.pitch = (self.pitch + (p.y - y) * 0.01).clamp(-1.4, 1.4);
+                    }
                     self.drag = self.cursor;
+                }
+            }
+            WindowEvent::CursorLeft { .. } => self.cursor = None,
+            WindowEvent::MouseWheel { delta, .. } => {
+                if self.scroll(delta, scale_factor, logical) {
+                    self.window.as_ref().unwrap().request_redraw();
                 }
             }
             WindowEvent::MouseInput {
@@ -355,6 +414,21 @@ impl ApplicationHandler<Language> for RenderWindowApp {
             | WindowEvent::Focused(false) => {
                 self.drag = None;
                 self.speed_drag = false;
+            }
+            WindowEvent::KeyboardInput {
+                event,
+                is_synthetic: false,
+                ..
+            } if event.state == ElementState::Pressed
+                && !event.repeat
+                && event.logical_key == Key::Named(NamedKey::F11) =>
+            {
+                let mode = window
+                    .fullscreen()
+                    .is_none()
+                    .then_some(Fullscreen::Borderless(None));
+                window.set_fullscreen(mode);
+                window.request_redraw();
             }
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
                 if let Some(buf) = &mut self.speed_input {
@@ -425,6 +499,124 @@ mod tests {
     use super::*;
 
     #[test]
+    fn off_center_landmark_stays_under_the_mouse_at_max_zoom_and_during_drag() {
+        let size = LogicalSize::new(640., 360.);
+        let mut app = RenderWindowApp::new(Backend::Software, (640, 360), false);
+        app.shape = Shape::GlobeMap4;
+        app.pitch = -0.12;
+        app.yaw = 0.18;
+        // 用正向投影跟踪一个偏离窗口中心的固定地标，独立验证鼠标射线的反投影
+        let project = |(rotation, zoom): (Quat, f32)| {
+            let [i, j, k, w]: [f32; 4] = rotation.into();
+            let (x, y, z) = (0.48, 0.36, 0.8);
+            let (tx, ty, tz) = (
+                2. * (j * z - k * y),
+                2. * (k * x - i * z),
+                2. * (i * y - j * x),
+            );
+            let [x, y, z] = [
+                x + w * tx + j * tz - k * ty,
+                y + w * ty + k * tx - i * tz,
+                z + w * tz + i * ty - j * tx,
+            ];
+            let r = 3. * native::View::model_radius(size.width, size.height) * zoom / (3. - z);
+            (size.width * 0.5 + x * r, size.height * 0.5 - y * r)
+        };
+        let distance = |a: (f32, f32), b: (f32, f32)| (a.0 - b.0).hypot(a.1 - b.1);
+        let cursor = project(app.advance_view(0.));
+        app.cursor = Some(cursor);
+        assert!(app.scroll(MouseScrollDelta::LineDelta(0., 40.), 1., size));
+        for _ in 0..120 {
+            let view = app.advance_view(1. / 60.);
+            assert!(distance(project(view), cursor) < 0.2);
+            if !app.zoom.moving() {
+                break;
+            }
+        }
+        assert_eq!(app.zoom.factor(app.shape), 1024.);
+        let moved = (cursor.0 - 40., cursor.1 + 12.);
+        app.drag = Some(cursor);
+        app.zoom.drag(cursor, moved, size);
+        assert!(distance(project(app.advance_view(1. / 60.)), moved) < 0.2);
+        app.drag = None;
+        let drift = distance(project(app.advance_view(1. / 60.)), moved);
+        assert!(
+            (0.01..1.).contains(&drift),
+            "恢复自转后地标移动了 {drift} 像素"
+        );
+    }
+
+    #[test]
+    fn globe_zoom_is_smooth_across_frame_rates_and_wheel_types() {
+        let shape = Shape::GlobeMap4;
+        let mut wheel = GlobeZoom::default();
+        let mut touchpad = GlobeZoom::default();
+        wheel.scroll(MouseScrollDelta::LineDelta(0., 4.), 1.);
+        for _ in 0..16 {
+            // 200% DPI 下的 20 个物理像素等于四分之一格滚轮
+            touchpad.scroll(
+                MouseScrollDelta::PixelDelta(PhysicalPosition::new(0., 20.)),
+                2.,
+            );
+        }
+        assert_eq!(wheel.factor(shape), 1.);
+        let mut previous = 1.;
+        for _ in 0..12 {
+            wheel.advance(1. / 60.);
+            let scale = wheel.factor(shape);
+            assert!(previous < scale && scale < 2.);
+            previous = scale;
+        }
+        touchpad.advance(0.2);
+        assert!((wheel.factor(shape) - touchpad.factor(shape)).abs() < 0.00001);
+        for (steps, limit) in [(100., MAX_GLOBE_ZOOM), (-100., 0.5)] {
+            assert!(wheel.scroll(MouseScrollDelta::LineDelta(0., steps), 1.));
+            assert!(!wheel.scroll(MouseScrollDelta::LineDelta(0., steps), 1.));
+            wheel.advance(1.);
+            assert_eq!(wheel.factor(shape), limit);
+        }
+    }
+
+    #[test]
+    fn wheel_applies_only_to_globes_and_reset_cancels_pending_zoom() {
+        let size = LogicalSize::new(400., 300.);
+        let mut app = RenderWindowApp::new(Backend::Software, (400, 300), false);
+        let up = MouseScrollDelta::LineDelta(0., 4.);
+        app.cursor = Some((100., 180.));
+        assert!(!app.scroll(up, 1., size));
+        app.shape = Shape::GlobeMap1;
+        assert!(app.scroll(up, 1., size));
+        app.zoom.advance(1.);
+        for globe in [
+            Shape::GlobeMap1,
+            Shape::GlobeMap2,
+            Shape::GlobeMap3,
+            Shape::GlobeMap4,
+        ] {
+            assert_eq!(app.zoom.factor(globe), 2.);
+        }
+        assert_eq!(app.zoom.factor(Shape::Geodesic2), 1.);
+
+        app.shape = Shape::GlobeMap4;
+        app.cursor = Some((330., 271.));
+        assert!(!app.scroll(up, 1., size)); // 隐藏设置时的展开按钮
+        app.click(330., 271., size);
+        app.cursor = Some((230., 160.));
+        assert!(!app.scroll(up, 1., size)); // 展开的设置面板
+        app.click(230., 135., size);
+        app.cursor = Some((40., 20.));
+        assert!(!app.scroll(up, 1., size)); // 形状菜单
+        app.click(100., 180., size); // 关闭菜单
+        app.cursor = Some((100., 180.));
+        assert!(app.scroll(up, 1., size));
+        app.zoom.advance(1. / 60.);
+        app.click(230., 271., size); // 在缩放途中重置
+        assert_eq!(app.zoom.factor(app.shape), 1.);
+        app.zoom.advance(1.);
+        assert_eq!(app.zoom.factor(app.shape), 1.);
+    }
+
+    #[test]
     fn settings_toggle_preserves_values_and_releases_hidden_controls() {
         let mut app = RenderWindowApp::new(Backend::Software, (400, 300), false);
         let size = LogicalSize::new(400., 300.);
@@ -453,12 +645,12 @@ mod tests {
         // 在原尺寸下展开菜单，缩小窗口后再点击最后一个形状
         app.click(900., 410., LogicalSize::new(1024., 576.));
         assert!(app.settings == SettingsView::ShapeMenu);
-        app.click(330., 109., size);
-        assert!(app.settings == SettingsView::Expanded && app.shape == Shape::GlobeMap3);
+        app.click(330., 69., size);
+        assert!(app.settings == SettingsView::Expanded && app.shape == Shape::GlobeMap4);
         app.click(230., 135., size);
         toggle(&mut app);
         assert!(app.settings == SettingsView::Hidden);
         toggle(&mut app);
-        assert!(app.settings == SettingsView::Expanded && app.shape == Shape::GlobeMap3);
+        assert!(app.settings == SettingsView::Expanded && app.shape == Shape::GlobeMap4);
     }
 }

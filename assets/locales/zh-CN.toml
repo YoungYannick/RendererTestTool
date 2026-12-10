@@ -62,6 +62,7 @@ geodesic2 = "二级细分球"
 globe1 = "地球地图 1"
 globe2 = "地球地图 2"
 globe3 = "地球地图 3"
+globe4 = "地球地图 4"
 
 [cli]
 profile_invalid = "{backend} 不接受 --profile 值“{value}”，可选：{choices}"

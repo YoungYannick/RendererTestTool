@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::borrow::Cow;
 
 // 三个 float4 对应所有后端相同的顶点声明 position.w 为 0 表示界面逻辑像素；
 // 负数表示多面体边，正数表示地球线条的亮度 另一端和边的方向用于在顶点阶段展开线宽
@@ -41,16 +41,20 @@ pub(crate) struct View {
     pub viewport: [f32; 4],
 }
 impl View {
-    pub(crate) fn new(rotation: [f32; 4], w: f32, h: f32) -> Self {
+    pub(crate) fn model_radius(w: f32, h: f32) -> f32 {
+        w.min(h) * 0.32
+    }
+
+    pub(crate) fn new(rotation: [f32; 4], w: f32, h: f32, model_scale: f32) -> Self {
         Self {
             rotation,
-            viewport: [2. / w, 2. / h, w.min(h) * 0.32, 0.],
+            viewport: [2. / w, 2. / h, Self::model_radius(w, h) * model_scale, 0.],
         }
     }
 }
 
-pub(crate) struct Mesh {
-    pub vertices: Arc<[Vertex]>,
+pub(crate) struct Mesh<'a> {
+    pub vertices: Cow<'a, [Vertex]>,
     pub view: View,
 }
 
@@ -63,9 +67,10 @@ pub(super) mod tests {
     pub(in crate::native) fn check_quarter_turn(
         mut read: impl FnMut(&Mesh) -> Result<Vec<u8>>,
     ) -> Result<()> {
+        let edge = Vertex::edge([0., 0., 0.], [1., 0., 0.], -1.);
         let mut mesh = Mesh {
-            vertices: Vertex::edge([0., 0., 0.], [1., 0., 0.], -1.).into(),
-            view: View::new([0., 0., 0., 1.], 96., 64.),
+            vertices: edge.as_slice().into(),
+            view: View::new([0., 0., 0., 1.], 96., 64., 1.),
         };
         let horizontal = read(&mesh)?;
         let half = std::f32::consts::FRAC_1_SQRT_2;

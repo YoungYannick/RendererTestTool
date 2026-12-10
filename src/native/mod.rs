@@ -201,8 +201,8 @@ fn exercise_frames(
     exercise_scene: Option<&Mesh>,
 ) -> Result<()> {
     let vertices = Mesh {
-        view: View::new([0., 0., 0., 1.], 96., 64.),
-        vertices: [
+        view: View::new([0., 0., 0., 1.], 96., 64., 1.),
+        vertices: vec![
             Vertex::overlay([10., 56.], [1., 0., 0., 1.]),
             Vertex::overlay([48., 8.], [0., 1., 0., 1.]),
             Vertex::overlay([86., 56.], [0., 0., 1., 1.]),

@@ -61,46 +61,123 @@ fn interpolated_colors_survive_the_gdi_blit() {
     }
 }
 
+fn globe_mesh(
+    hud: &mut HudCache,
+    (w, h): (u32, u32),
+    shape: Shape,
+    zoom: f32,
+    settings: SettingsView,
+    fps: f32,
+) -> Mesh<'_> {
+    make_vertices(
+        hud,
+        crate::i18n::Language::parse("zh-CN").unwrap(),
+        1.,
+        w as f32,
+        h as f32,
+        Quat::from_axis_angle([0., 1., 0.], -1.7),
+        0.,
+        zoom,
+        Some(false),
+        true,
+        true,
+        0.1,
+        shape,
+        settings,
+        None,
+        fps,
+    )
+    .unwrap()
+}
+
 #[test]
-fn third_globe_draws_distinct_detail_in_the_cpu_frame() {
-    assert!(SHAPES.contains(&Shape::GlobeMap3));
+fn detailed_globes_draw_distinct_outlines_in_the_cpu_frame() {
     let (w, h) = (720, 480);
     let mut frame = Frame::new(w, h).unwrap();
-    let mesh = |shape| {
-        make_vertices(
-            &mut HudCache::default(),
-            crate::i18n::Language::current(),
-            1.,
-            w as f32,
-            h as f32,
-            Quat::from_axis_angle([0., 1., 0.], -1.7),
-            0.,
-            Some(false),
-            true,
-            true,
-            0.1,
-            shape,
-            SettingsView::Expanded,
-            None,
-            60.,
-        )
-        .unwrap()
-    };
-    let map2 = mesh(Shape::GlobeMap2);
-    frame.draw_mesh(&map2);
-    let previous = frame.pixels.clone();
-    let map3 = mesh(Shape::GlobeMap3);
-    assert!(map3.vertices.len() > map2.vertices.len() + 1000);
-    frame.draw_mesh(&map3);
-    let mut changed = 0;
-    for y in 100..360 {
-        for x in 210..480 {
-            let index = y * w as usize + x;
-            changed += usize::from(previous[index] != frame.pixels[index]);
+    let mut hud = HudCache::default();
+    let mut previous: Option<(usize, Vec<u32>)> = None;
+    for (shape, preview) in [
+        (Shape::GlobeMap2, None),
+        (Shape::GlobeMap3, Some("software-map3.png")),
+        (Shape::GlobeMap4, Some("software-map4.png")),
+    ] {
+        let mesh = globe_mesh(&mut hud, (w, h), shape, 1., SettingsView::Expanded, 60.);
+        frame.draw_mesh(&mesh);
+        if let Some((count, pixels)) = &previous {
+            assert!(mesh.vertices.len() > count + 1000);
+            let changed = (100..360)
+                .flat_map(|y| (210..480).map(move |x| y * w as usize + x))
+                .filter(|&i| pixels[i] != frame.pixels[i])
+                .count();
+            assert!(changed > 100, "切换地图后，地球区域未呈现更精细的轮廓");
         }
+        if let Some(name) = preview {
+            save_frame(name, &frame);
+        }
+        previous = Some((mesh.vertices.len(), frame.pixels.clone()));
     }
-    assert!(changed > 100, "地球区域未呈现第三张地图特有的轮廓");
-    save_frame("software-map3.png", &frame);
+}
+
+#[test]
+fn map4_resolves_nauru_coastline_at_max_zoom() {
+    use crate::{renderer::MAX_GLOBE_ZOOM, scene::tests::nauru_mesh};
+    let mut hud = HudCache::default();
+    let mut frame = Frame::new(640, 360).unwrap();
+    let mut bounds = |zoom| {
+        let mesh = nauru_mesh(&mut hud, zoom).unwrap();
+        frame.draw_mesh(&mesh);
+        let (mut x0, mut y0, mut x1, mut y1) = (640, 360, 0, 0);
+        // 只看岛中心周围约 0.05°，低倍率留出线宽余量，避免把邻岛算进来。
+        let radius = (6. + 0.15 * zoom).ceil().min(150.) as usize;
+        for y in 180 - radius..=180 + radius {
+            for x in 320 - radius..=320 + radius {
+                // 海岸轮廓比经纬线亮，采样区域也避开了设置按钮和帧率文字。
+                if frame.pixels[y * 640 + x] & 0xff > 200 {
+                    (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y));
+                }
+            }
+        }
+        assert!(x1 >= x0 && y1 >= y0, "没有画出瑙鲁海岸线");
+        (x1 - x0 + 1, y1 - y0 + 1)
+    };
+    let small = bounds(8.);
+    let large = bounds(MAX_GLOBE_ZOOM);
+    assert!(small.0 <= 5 && small.1 <= 5, "{small:?}");
+    assert!(large.0 > 140 && large.1 > 170, "{large:?}");
+    println!("640×360 窗口中的瑙鲁：8× 为 {small:?} 像素，{MAX_GLOBE_ZOOM}× 为 {large:?} 像素");
+    save_frame("map4-nauru-1024x.png", &frame);
+}
+
+#[test]
+fn zoom_changes_globe_pixels_without_scaling_the_controls() {
+    let (w, h) = (400, 300);
+    let mut frame = Frame::new(w, h).unwrap();
+    let mut hud = HudCache::default();
+    let mut render = |zoom, fps| {
+        let mesh = globe_mesh(
+            &mut hud,
+            (w, h),
+            Shape::GlobeMap1,
+            zoom,
+            SettingsView::Hidden,
+            fps,
+        );
+        frame.draw_mesh(&mesh);
+        (mesh.vertices.as_ptr(), frame.pixels.clone())
+    };
+    let (a, half) = render(0.5, 60.);
+    let (b, full) = render(1., 60.);
+    let (c, fps_changed) = render(1., 8.);
+    assert!(a == b && b == c, "缩放或更新帧率文字时重新分配了顶点");
+    let region =
+        |x0, x1, y0, y1| (y0..y1).flat_map(move |y| (x0..x1).map(move |x| y * w as usize + x));
+    // 这块区域位于半倍率地球外，但能看到原始大小的地球。
+    let annulus = region(100, 145, 100, 200);
+    assert!(annulus.clone().all(|i| half[i] & 0xff == 0x12));
+    assert!(annulus.filter(|&i| full[i] & 0xff > 60).count() > 20);
+    assert!(region(284, 384, 260, 282).all(|i| half[i] == full[i]));
+    assert!(region(80, 325, 65, 245).all(|i| full[i] == fps_changed[i]));
+    assert!(region(250, 384, 12, 36).any(|i| full[i] != fps_changed[i]));
 }
 
 #[test]
@@ -133,6 +210,7 @@ fn small_window_draws_each_shape_label_in_its_clickable_area() {
             h as f32,
             Quat::from_axis_angle([0., 1., 0.], -1.7),
             0.,
+            1.,
             Some(false),
             true,
             true,
